@@ -1,0 +1,78 @@
+"""The 'no LLM configured' pre-check: llm_available() reflects env keys, and an
+upload of a grounded-strategy corpus fails with a clear 503 (not a silent
+background 'failed') when no provider is available.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core.config import LLMConfig, LLMProviderConfig
+from core.llm import available_provider, llm_available
+
+
+def _cfg():
+    return LLMConfig(providers=[
+        LLMProviderConfig(name="deepseek", base_url="https://api.deepseek.com/v1",
+                          model="deepseek-chat", api_key_env="DEEPSEEK_API_KEY"),
+        LLMProviderConfig(name="zhipu", base_url="https://x/v1",
+                          model="glm-4-flash", api_key_env="ZHIPU_API_KEY")])
+
+
+def test_llm_available_false_without_keys(monkeypatch):
+    for k in ("DEEPSEEK_API_KEY", "SILICONFLOW_API_KEY", "ZHIPU_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    assert llm_available(_cfg()) is False
+    assert available_provider(_cfg()) is None
+
+
+def test_llm_available_true_with_a_key(monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("ZHIPU_API_KEY", "test-key")
+    p = available_provider(_cfg())
+    assert p is not None and p.name == "zhipu"     # falls through to the set key
+
+
+def _auth(t):
+    return {"Authorization": f"Bearer {t}"}
+
+
+def test_upload_blocked_with_clear_503_when_no_llm(client, teacher_ctx, tmp_path,
+                                                  monkeypatch):
+    """No fake provider here → the real StrategyProvider is active; with no keys
+    its llm_available() is False, so the grounded-strategy upload is pre-checked
+    to a 503 with an actionable message (never a silent 'failed')."""
+    for k in ("DEEPSEEK_API_KEY", "SILICONFLOW_API_KEY", "ZHIPU_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    tok = teacher_ctx["token"]
+    corpus_id = client.post("/teacher/corpuses", json={"name": "No-LLM corpus"},
+                            headers=_auth(tok)).json()["id"]
+    doc = tmp_path / "note.txt"
+    doc.write_text("some material", encoding="utf-8")
+    with doc.open("rb") as fh:
+        r = client.post(f"/teacher/corpuses/{corpus_id}/documents",
+                        files={"file": ("note.txt", fh, "text/plain")},
+                        headers=_auth(tok))
+    assert r.status_code == 503
+    assert "API key" in r.json()["detail"]
+
+    # And the corpus was NOT flipped to indexing (rejected before scheduling).
+    got = client.get(f"/teacher/corpuses/{corpus_id}", headers=_auth(tok)).json()
+    assert got["status"] == "ready"
+
+
+def test_no_rag_upload_not_blocked_by_llm_check(client, teacher_ctx, tmp_path,
+                                               monkeypatch):
+    """no_rag is ungrounded (no indexing LLM) → the pre-check does not apply."""
+    for k in ("DEEPSEEK_API_KEY", "SILICONFLOW_API_KEY", "ZHIPU_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    tok = teacher_ctx["token"]
+    corpus_id = client.post("/teacher/corpuses", json={"name": "No-RAG corpus"},
+                            headers=_auth(tok)).json()["id"]
+    doc = tmp_path / "n.txt"
+    doc.write_text("material", encoding="utf-8")
+    with doc.open("rb") as fh:
+        r = client.post(f"/teacher/corpuses/{corpus_id}/documents",
+                        data={"strategy": "no_rag"},
+                        files={"file": ("n.txt", fh, "text/plain")},
+                        headers=_auth(tok))
+    assert r.status_code == 202          # accepted; no_rag needs no LLM to index

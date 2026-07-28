@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 id="title">Test</h1>
+<p><a href="/web/student/tests">&larr; Tests</a></p>
+<div id="test" class="card">Loading…</div>
+<div id="result"></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const testId = {{ test_id }};
+const box = document.getElementById('test');
+
+async function load() {
+  const r = await fetch('/student/tests/' + testId);
+  if (!r.ok) { box.textContent = 'Could not load test.'; return; }
+  const t = await r.json();
+  document.getElementById('title').textContent = t.title;
+  box.innerHTML = '';
+  t.questions.forEach((q, idx) => {
+    const d = document.createElement('div'); d.style.margin = '.8rem 0';
+    d.dataset.qid = q.id;
+    d.innerHTML = '<p><strong>' + (idx+1) + '. ' + q.prompt + '</strong></p>';
+    if (q.qtype === 'mcq') {
+      (q.options || []).forEach(opt => {
+        const id = 'q' + q.id + '_' + opt.replace(/\W/g,'');
+        const lab = document.createElement('label'); lab.style.fontWeight='normal';
+        lab.innerHTML = '<input type="radio" name="q'+q.id+'" value="'+
+          opt.replace(/"/g,'&quot;')+'" style="width:auto"> ' + opt;
+        d.appendChild(lab);
+      });
+    } else {
+      const inp = document.createElement('input'); inp.className='sa'; d.appendChild(inp);
+    }
+    box.appendChild(d);
+  });
+  const submit = document.createElement('button'); submit.textContent = 'Submit';
+  submit.onclick = () => grade(t);
+  box.appendChild(submit);
+}
+
+async function grade(t) {
+  const answers = t.questions.map(q => {
+    const d = box.querySelector('[data-qid="'+q.id+'"]');
+    let response = '';
+    if (q.qtype === 'mcq') { const c = d.querySelector('input:checked'); response = c ? c.value : ''; }
+    else { response = d.querySelector('.sa').value; }
+    return {question_id: q.id, response};
+  });
+  const r = await fetch('/student/tests/' + testId + '/attempt', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({answers})});
+  if (!r.ok) { alert('Submit failed: ' + r.status); return; }
+  const res = await r.json();
+  const out = document.getElementById('result');
+  out.innerHTML = '<div class="card"><h2>Score: ' + res.score + ' / ' + res.max_score +
+    '</h2><ul>' + res.answers.map(a =>
+      '<li>' + (a.correct ? '✓' : '✗') + ' ' + (a.feedback||'') + '</li>').join('') +
+    '</ul></div>';
+  out.scrollIntoView();
+}
+load();
+</script>
+{% endblock %}

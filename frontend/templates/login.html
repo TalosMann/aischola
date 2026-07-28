@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Schola AI</h1>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+<div class="card">
+  <h2>Log in</h2>
+  <form method="post" action="/web/login">
+    <label>Email</label><input name="email" type="email" required>
+    <label>Password</label><input name="password" type="password" required>
+    <p><button type="submit">Log in</button></p>
+  </form>
+</div>
+
+{% if not bootstrapped %}
+<div class="card">
+  <h2>First-run setup</h2>
+  <p class="muted">No institution exists yet. Create the institution and its admin.</p>
+  <form method="post" action="/web/bootstrap">
+    <label>Institution name</label><input name="institution_name" required>
+    <label>Admin email</label><input name="email" type="email" required>
+    <label>Admin password (min 8)</label><input name="password" type="password" minlength="8" required>
+    <p><button type="submit">Create institution</button></p>
+  </form>
+</div>
+{% else %}
+<div class="card">
+  <h2>Join with an access code</h2>
+  <form method="post" action="/web/join">
+    <label>Access code</label><input name="code" required>
+    <label>Email</label><input name="email" type="email" required>
+    <label>Password (min 8)</label><input name="password" type="password" minlength="8" required>
+    <p><button type="submit">Join</button></p>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

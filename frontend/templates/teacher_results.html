@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Results — {{ test.title }}</h1>
+<p><a href="/web/teacher">&larr; Dashboard</a></p>
+<div class="card">
+  <table>
+    <tr><th>Attempt</th><th>Student</th><th>Score</th><th>Submitted</th></tr>
+    {% for a in attempts %}
+    <tr><td>#{{ a.id }}</td><td>{{ a.student_id }}</td>
+        <td>{{ "%.1f"|format(a.score) }} / {{ "%.0f"|format(a.max_score) }}</td>
+        <td class="muted">{{ a.submitted_at.strftime("%Y-%m-%d %H:%M") }}</td></tr>
+    {% else %}<tr><td colspan="4" class="muted">No attempts yet.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

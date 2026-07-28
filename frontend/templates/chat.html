@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Chat</h1>
+<p class="muted">Answers are grounded in your classroom corpus. When something is
+outside it, you'll see a flag — the answer then comes from a general model.</p>
+<div class="card">
+  <div id="log" class="chat-log"></div>
+  <div class="row">
+    <div style="flex:5"><input id="msg" placeholder="Ask about your material…" autofocus></div>
+    <div style="flex:0"><button id="send">Send</button></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let convId = new URLSearchParams(location.search).get('c');
+const log = document.getElementById('log'), input = document.getElementById('msg');
+
+function add(role, text, flag) {
+  const d = document.createElement('div'); d.className = 'msg ' + role;
+  d.textContent = text;
+  log.appendChild(d);
+  if (flag) { const f=document.createElement('div'); f.className='flag'; f.textContent=flag;
+              log.appendChild(f); }
+  log.scrollTop = log.scrollHeight;
+}
+
+async function loadHistory() {
+  if (!convId) return;
+  const r = await fetch('/student/chat/' + convId); if (!r.ok) return;
+  (await r.json()).messages.forEach(m =>
+    add(m.role, m.content, m.role==='assistant' && m.out_of_scope
+        ? 'Outside your institution\'s database — please verify.' : null));
+}
+
+async function send() {
+  const text = input.value.trim(); if (!text) return;
+  input.value = ''; add('user', text);
+  let url, body;
+  if (!convId) { url = '/student/chat'; body = {text}; }
+  else { url = '/student/chat/' + convId + '/messages'; body = {text}; }
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
+                             body:JSON.stringify(body)});
+  if (!r.ok) { add('assistant', 'Error: ' + r.status); return; }
+  const d = await r.json();
+  convId = d.conversation_id;
+  history.replaceState(null, '', '?c=' + convId);
+  add('assistant', d.answer, d.out_of_scope
+      ? (d.disclaimer || 'Outside your corpus — please verify.') : null);
+}
+document.getElementById('send').onclick = send;
+input.addEventListener('keydown', e => { if (e.key==='Enter') send(); });
+loadHistory();
+</script>
+{% endblock %}

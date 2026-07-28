@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>My profile</h1>
+<p class="muted">This shapes how lessons are adapted to you. Disability
+accommodations always take priority, then learning style, then format preference.</p>
+<div class="card">
+  <label>Learning style (Kolb)</label>
+  <select id="kolb">
+    <option value="">—</option>
+    <option value="diverging">Diverging</option>
+    <option value="assimilating">Assimilating</option>
+    <option value="converging">Converging</option>
+    <option value="accommodating">Accommodating</option>
+  </select>
+  <label>Preferred format</label>
+  <select id="modality">
+    <option value="">—</option>
+    <option value="text_lesson">Text</option>
+    <option value="audio_script">Audio</option>
+    <option value="bubble_shooter">Bubble shooter</option>
+    <option value="match_word">Match the word</option>
+    <option value="fill_blanks">Fill in the blanks</option>
+  </select>
+  <label>Declared accommodations (comma-separated: dyslexia, adhd,
+    visual_impairment, hearing_impairment)</label>
+  <input id="disabilities" placeholder="e.g. dyslexia, adhd">
+  <p><button id="save">Save</button> <span id="out" class="muted"></span></p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function load() {
+  const p = await (await fetch('/profiles/me')).json();
+  document.getElementById('kolb').value = p.kolb_position || '';
+  document.getElementById('modality').value = p.modality_preference || '';
+  document.getElementById('disabilities').value = (p.declared_disabilities||[]).join(', ');
+}
+document.getElementById('save').onclick = async () => {
+  const body = {
+    kolb_position: document.getElementById('kolb').value,
+    modality_preference: document.getElementById('modality').value,
+    declared_disabilities: document.getElementById('disabilities').value
+      .split(',').map(s=>s.trim()).filter(Boolean)
+  };
+  const r = await fetch('/profiles/me', {method:'PUT',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  document.getElementById('out').textContent = r.ok ? 'Saved.' : 'Error';
+};
+load();
+</script>
+{% endblock %}

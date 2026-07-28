@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Tests</h1>
+
+<div class="card">
+  <h2>Generate a personalized test</h2>
+  <p class="muted">Grounded in your classroom corpus; difficulty adapts to your history.</p>
+  <div class="row">
+    <div style="flex:4"><label>Topic</label><input id="topic" placeholder="e.g. cell biology"></div>
+    <div><label>Questions</label><input id="n" type="number" value="5" min="1" max="20"></div>
+    <div style="flex:0"><label>&nbsp;</label><button id="gen">Generate</button></div>
+  </div>
+  <p id="gen-out" class="muted"></p>
+</div>
+
+<div class="card">
+  <h2>Available tests</h2>
+  <ul>
+    {% for t in tests %}
+    <li><a href="/web/student/tests/{{ t.id }}">{{ t.title }}</a>
+        <span class="pill">{{ t.origin }}</span></li>
+    {% else %}<li class="muted">None yet.</li>{% endfor %}
+  </ul>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById('gen').onclick = async () => {
+  const topic = document.getElementById('topic').value.trim();
+  const num_questions = parseInt(document.getElementById('n').value) || 5;
+  const out = document.getElementById('gen-out');
+  if (!topic) return;
+  out.textContent = 'Generating…';
+  const r = await fetch('/student/tests/generate', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({topic, num_questions})});
+  if (r.status === 422) { out.textContent = 'That topic is not covered by your corpus.'; return; }
+  if (!r.ok) { out.textContent = 'Error: ' + r.status; return; }
+  const t = await r.json();
+  location.href = '/web/student/tests/' + t.id;
+};
+</script>
+{% endblock %}

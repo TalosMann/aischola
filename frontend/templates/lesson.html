@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Lessons &amp; games</h1>
+
+<div class="map-panel">
+  <div class="map-stage">
+    <div id="poincare" class="map-ball"></div>
+    <aside class="map-side">
+      <div class="map-side-title">Fundamental topics</div>
+      <button id="overview-btn" class="overview-btn">✦ General overview test</button>
+      <ul id="topic-list" class="topic-list"><li class="muted">Loading…</li></ul>
+      <div id="mastery-legend" class="mastery-legend"></div>
+      <p class="map-side-hint">Scroll to zoom · drag to rotate · double-click to
+        pause / resume the spin · click a node or a topic to start learning it.</p>
+    </aside>
+  </div>
+  <div class="map-search">
+    <input id="topic" placeholder="Type any topic to learn it…">
+    <select id="mode">
+      <option value="">Auto (from my profile)</option>
+      <option value="text_lesson">Text</option>
+      <option value="audio_script">Audio script</option>
+      <option value="bubble_shooter">Bubble shooter</option>
+      <option value="match_word">Match the word</option>
+      <option value="fill_blanks">Fill in the blanks</option>
+    </select>
+    <button id="go">Start</button>
+  </div>
+</div>
+
+<div id="diagnostic" style="display:none"></div>
+<div id="flag"></div>
+<div id="lesson" class="card" style="display:none"></div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/games/bubble_shooter.js"></script>
+<script src="/static/js/games/match_word.js"></script>
+<script src="/static/js/games/fill_blanks.js"></script>
+<script src="/static/js/lesson.js"></script>
+<script type="module">
+  import { renderPoincare } from '/static/js/poincare.js';
+  import { runDiagnostic } from '/static/js/diagnostic.js';
+  const ball = document.getElementById('poincare');
+  renderPoincare(ball);
+  document.getElementById('overview-btn').onclick = () =>
+    runDiagnostic(document.getElementById('diagnostic'), () => renderPoincare(ball));
+</script>
+{% endblock %}

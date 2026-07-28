@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Teacher dashboard</h1>
+
+{% if not llm_ready %}
+<div class="error">
+  <strong>No language model configured.</strong> Corpus indexing, chat, lessons
+  and tests need an LLM. Set an API key (e.g. <code>ZHIPU_API_KEY</code>,
+  <code>DEEPSEEK_API_KEY</code>, or <code>SILICONFLOW_API_KEY</code>) in the
+  server environment and restart. Uploads are blocked until then.
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Corpuses</h2>
+  <table id="corpus-table">
+    <tr><th>Name</th><th>Status</th><th>Docs</th><th>Upload</th></tr>
+    {% for c in corpuses %}
+    <tr data-corpus="{{ c.id }}">
+      <td>{{ c.name }}</td>
+      <td><span class="pill {{ c.status }}">{{ c.status }}</span></td>
+      <td class="doc-count">—</td>
+      <td>
+        <input type="file" class="up-file"
+               accept=".pdf,.docx,.pptx,.txt,.md,.html,.htm,.csv,.json,.jsonl">
+        <button class="ghost up-btn" data-corpus="{{ c.id }}">Upload</button>
+        <button class="ghost map-btn" data-corpus="{{ c.id }}"
+                title="Build the topic map (Poincaré ball) from this corpus">
+          Build topic map</button>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  <div class="row" style="margin-top:.8rem">
+    <div><label>New corpus name</label><input id="corpus-name"></div>
+    <div style="flex:0"><button id="create-corpus">Create</button></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Access codes</h2>
+  <div class="row">
+    <div><label>Role</label>
+      <select id="code-role"><option value="student">student</option>
+        {% if user.role == "institution_admin" %}<option value="teacher">teacher</option>{% endif %}
+      </select></div>
+    <div><label>Uses</label><input id="code-uses" type="number" value="1" min="1"></div>
+    <div style="flex:0"><button id="mint-code">Mint code</button></div>
+  </div>
+  <p id="code-out" class="muted"></p>
+</div>
+
+<div class="card">
+  <h2>Tests</h2>
+  <ul>
+    {% for t in tests %}
+    <li>{{ t.title }} — <a href="/web/teacher/tests/{{ t.id }}/results">results</a></li>
+    {% else %}<li class="muted">No teacher tests yet.</li>{% endfor %}
+  </ul>
+  <h3>Author a test</h3>
+  <label>Title</label><input id="test-title">
+  <div id="questions"></div>
+  <p><button class="ghost" id="add-mcq">+ Multiple choice</button>
+     <button class="ghost" id="add-sa">+ Short answer</button></p>
+  <p><button id="save-test">Save test</button> <span id="test-out" class="muted"></span></p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function api(url, opts) {
+  const r = await fetch(url, Object.assign({headers:{'Content-Type':'application/json'}}, opts));
+  if (!r.ok) throw new Error((await r.json().catch(()=>({detail:r.status}))).detail);
+  return r.json();
+}
+
+// corpus doc counts
+document.querySelectorAll('tr[data-corpus]').forEach(async tr => {
+  try { const c = await api('/teacher/corpuses/' + tr.dataset.corpus);
+        tr.querySelector('.doc-count').textContent = c.document_count; } catch(e){}
+});
+
+document.getElementById('create-corpus').onclick = async () => {
+  const name = document.getElementById('corpus-name').value.trim();
+  if (!name) return;
+  await api('/teacher/corpuses', {method:'POST', body:JSON.stringify({name})});
+  location.reload();
+};
+
+document.querySelectorAll('.up-btn').forEach(btn => btn.onclick = async () => {
+  const tr = btn.closest('tr'); const file = tr.querySelector('.up-file').files[0];
+  if (!file) { alert('Choose a file'); return; }
+  const fd = new FormData(); fd.append('file', file);
+  btn.disabled = true; btn.textContent = 'Uploading…';
+  const r = await fetch('/teacher/corpuses/' + btn.dataset.corpus + '/documents',
+                        {method:'POST', body:fd});
+  if (!r.ok) {
+    let detail = 'HTTP ' + r.status;
+    try { detail = (await r.json()).detail || detail; } catch (e) {}
+    alert('Upload rejected: ' + detail);
+    btn.disabled = false; btn.textContent = 'Upload';
+    return;
+  }
+  // poll status
+  const cell = tr.querySelector('.pill');
+  const poll = setInterval(async () => {
+    const c = await api('/teacher/corpuses/' + btn.dataset.corpus);
+    cell.className = 'pill ' + c.status; cell.textContent = c.status;
+    tr.querySelector('.doc-count').textContent = c.document_count;
+    if (c.status !== 'indexing') { clearInterval(poll); btn.disabled=false; btn.textContent='Upload'; }
+  }, 1500);
+});
+
+document.querySelectorAll('.map-btn').forEach(btn => btn.onclick = async () => {
+  btn.disabled = true; const label = btn.textContent; btn.textContent = 'Building…';
+  try {
+    const r = await api('/teacher/corpuses/' + btn.dataset.corpus + '/structure',
+                        {method:'POST'});
+    btn.textContent = r.topics + ' topics';
+  } catch (e) {
+    alert('Topic map: ' + e.message); btn.textContent = label;
+  } finally { btn.disabled = false; setTimeout(() => btn.textContent = label, 4000); }
+});
+
+document.getElementById('mint-code').onclick = async () => {
+  const role = document.getElementById('code-role').value;
+  const uses = parseInt(document.getElementById('code-uses').value) || 1;
+  const c = await api('/admin/access-codes', {method:'POST',
+    body:JSON.stringify({role, uses_remaining:uses})});
+  document.getElementById('code-out').textContent =
+    'Code: ' + c.code + '  (' + c.role + ', uses ' + c.uses_remaining + ')';
+};
+
+// test authoring
+let qn = 0;
+function addQuestion(type) {
+  qn++; const d = document.createElement('div'); d.className='card'; d.dataset.qtype=type;
+  d.innerHTML = '<label>' + (type==='mcq'?'Multiple choice':'Short answer') +
+    ' — prompt</label><input class="q-prompt">' +
+    '<label>Answer</label><input class="q-answer">' +
+    (type==='mcq' ? '<label>Options (comma-separated, include the answer)</label><input class="q-options">' : '');
+  document.getElementById('questions').appendChild(d);
+}
+document.getElementById('add-mcq').onclick = () => addQuestion('mcq');
+document.getElementById('add-sa').onclick = () => addQuestion('short_answer');
+
+document.getElementById('save-test').onclick = async () => {
+  const title = document.getElementById('test-title').value.trim();
+  const questions = [...document.querySelectorAll('#questions .card')].map(d => {
+    const q = {qtype:d.dataset.qtype, prompt:d.querySelector('.q-prompt').value.trim(),
+               answer:d.querySelector('.q-answer').value.trim(), options:[]};
+    if (q.qtype==='mcq') q.options = (d.querySelector('.q-options').value||'')
+      .split(',').map(s=>s.trim()).filter(Boolean);
+    return q;
+  }).filter(q=>q.prompt && q.answer);
+  if (!title || !questions.length) { document.getElementById('test-out').textContent='Title + ≥1 question required'; return; }
+  try { await api('/teacher/tests', {method:'POST', body:JSON.stringify({title, questions})});
+        location.reload(); }
+  catch(e){ document.getElementById('test-out').textContent = 'Error: ' + e.message; }
+};
+</script>
+{% endblock %}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Schola AI</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script src="/static/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a href="/web" class="brand">Schola&nbsp;AI</a>
+    {% if user %}
+    <nav>
+      {% if user.role in ("teacher", "institution_admin") %}
+        <a href="/web/teacher">Dashboard</a>
+      {% endif %}
+      <a href="/web/student">Learn</a>
+      <a href="/web/student/chat">Chat</a>
+      <a href="/web/student/lesson">Lessons</a>
+      <a href="/web/student/tests">Tests</a>
+      <a href="/web/student/profile">Profile</a>
+      <span class="who">{{ user.email }} · {{ user.role }}</span>
+      <a href="/web/logout" class="logout">Log out</a>
+    </nav>
+    {% endif %}
+  </header>
+  <main class="content">
+    {% block content %}{% endblock %}
+  </main>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

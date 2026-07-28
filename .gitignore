@@ -1,0 +1,62 @@
+# ─── Python ──────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.eggs/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# ─── Virtual environments ────────────────────────────────────────────────────
+venv/
+.venv/
+env/
+ENV/
+
+# ─── Secrets / local config — NEVER COMMIT ───────────────────────────────────
+.env
+.env.*
+!.env.example
+# secret backups (the .env zip below) and any archive — keep out of the repo
+*.zip
+
+# ─── Runtime data: regenerable RAG indexes, uploads, logs (working_dir) ───────
+schola_runtime/
+uploads/
+*.log
+# cograg / vector-store artifacts, in case a working_dir ever lands elsewhere
+*.hgdb
+vdb_*.json
+kv_store_*.json
+graph_*.graphml
+
+# ─── Local embedding-model weights (bge-m3 ~2GB, downloaded on first run) ─────
+models/
+*.safetensors
+*.bin
+*.pt
+*.onnx
+
+# ─── Node (only if frontend build tooling is introduced later) ───────────────
+node_modules/
+npm-debug.log*
+
+# ─── OS / editor cruft ───────────────────────────────────────────────────────
+.DS_Store          # macOS Finder metadata — relevant: you're cloning on a Mac
+.AppleDouble
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*~

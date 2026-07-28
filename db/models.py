@@ -1,0 +1,291 @@
+"""SQLAlchemy models — the full §7 application schema.
+
+Notes:
+  - The `shared.*` content schema and per-strategy structure schemas are NOT
+    here — they belong to the ported storage layer and land in Phase 2.
+  - `memberships` exists alongside users.institution_id (multi-tenant-ready,
+    §5): v1 writes one membership row per user, the UI never exposes more.
+  - Roles/statuses are VARCHAR + CHECK (native_enum=False) so adding a value
+    is an ALTER, not a type migration.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (Boolean, CheckConstraint, DateTime, Enum, ForeignKey,
+                        Integer, String, Text, UniqueConstraint)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+ROLES = ("institution_admin", "teacher", "student")
+CORPUS_STATUSES = ("indexing", "ready", "failed")
+SUBMISSION_STATUSES = ("pending", "approved", "rejected")
+CHAT_ROLES = ("user", "assistant")
+QUESTION_TYPES = ("mcq", "short_answer")
+TEST_ORIGINS = ("teacher", "generated")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Institution(Base):
+    __tablename__ = "institutions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+    settings: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    institution_id: Mapped[int | None] = mapped_column(
+        ForeignKey("institutions.id", ondelete="SET NULL"), nullable=True)
+    role: Mapped[str] = mapped_column(
+        Enum(*ROLES, name="user_role", native_enum=False), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # OPEN (§13): OAuth/SSO not built in v1; this column keeps it un-precluded.
+    auth_provider: Mapped[str] = mapped_column(String(32), default="local",
+                                               nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+class AccessCode(Base):
+    __tablename__ = "access_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    institution_id: Mapped[int] = mapped_column(
+        ForeignKey("institutions.id", ondelete="CASCADE"), nullable=False)
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    role: Mapped[str] = mapped_column(
+        Enum(*ROLES, name="access_code_role", native_enum=False), nullable=False)
+    uses_remaining: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),
+                                                        nullable=True)
+
+    __table_args__ = (CheckConstraint("uses_remaining >= 0",
+                                      name="ck_access_codes_uses_nonneg"),)
+
+
+class Membership(Base):
+    __tablename__ = "memberships"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    institution_id: Mapped[int] = mapped_column(
+        ForeignKey("institutions.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(
+        Enum(*ROLES, name="membership_role", native_enum=False), nullable=False)
+
+
+class Corpus(Base):
+    __tablename__ = "corpuses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    institution_id: Mapped[int] = mapped_column(
+        ForeignKey("institutions.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum(*CORPUS_STATUSES, name="corpus_status", native_enum=False),
+        default="indexing", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+class CorpusDocument(Base):
+    __tablename__ = "corpus_documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    corpus_id: Mapped[int] = mapped_column(
+        ForeignKey("corpuses.id", ondelete="CASCADE"), nullable=False)
+    source_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    ingested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),
+                                                         nullable=True)
+
+
+class CorpusTopic(Base):
+    """A node in a corpus's generated lesson structure (a topic tree). Feeds the
+    Poincaré ball. Generated when the corpus finishes indexing; regenerated
+    (replaced) on each successful ingest."""
+    __tablename__ = "corpus_topics"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    corpus_id: Mapped[int] = mapped_column(
+        ForeignKey("corpuses.id", ondelete="CASCADE"), nullable=False)
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("corpus_topics.id", ondelete="CASCADE"), nullable=True)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+class CorpusSubmission(Base):
+    __tablename__ = "corpus_submissions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    corpus_id: Mapped[int] = mapped_column(
+        ForeignKey("corpuses.id", ondelete="CASCADE"), nullable=False)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    doc_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum(*SUBMISSION_STATUSES, name="submission_status", native_enum=False),
+        default="pending", nullable=False)
+    reviewed_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),
+                                                         nullable=True)
+
+
+class StudentProfile(Base):
+    __tablename__ = "student_profiles"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    kolb_position: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    # Declared only — teacher/student-written, NEVER inferred (§12).
+    declared_disabilities: Mapped[list] = mapped_column(JSONB, default=list,
+                                                        nullable=False)
+    modality_preference: Mapped[str] = mapped_column(String(64), default="",
+                                                     nullable=False)
+    interaction_history: Mapped[dict] = mapped_column(JSONB, default=dict,
+                                                      nullable=False)
+
+
+class Query(Base):
+    __tablename__ = "queries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    namespace: Mapped[str] = mapped_column(String(64), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    rag_strategy: Mapped[str] = mapped_column(String(64), nullable=False)
+    out_of_scope: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+class Lesson(Base):
+    __tablename__ = "lessons"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    query_id: Mapped[int] = mapped_column(
+        ForeignKey("queries.id", ondelete="CASCADE"), nullable=False)
+    delivery_mode: Mapped[str] = mapped_column(String(64), nullable=False)
+    pedagogy_strategy: Mapped[str] = mapped_column(String(64), nullable=False)
+    content: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+# ─── Chat (Phase A — multi-turn grounded learning) ───────────────────────────
+class Conversation(Base):
+    __tablename__ = "conversations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    namespace: Mapped[str] = mapped_column(String(64), nullable=False)
+    rag_strategy: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(
+        Enum(*CHAT_ROLES, name="chat_role", native_enum=False), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # assistant-turn grounding metadata (null/default for user turns)
+    source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    out_of_scope: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sources: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+# ─── Assessment (Phase B — teacher + system-generated tests, grading) ────────
+class Test(Base):
+    __tablename__ = "tests"
+    __test__ = False        # not a pytest test class (name-prefix collision)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    institution_id: Mapped[int] = mapped_column(
+        ForeignKey("institutions.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    origin: Mapped[str] = mapped_column(
+        Enum(*TEST_ORIGINS, name="test_origin", native_enum=False), nullable=False)
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Set for a system-generated personalized test targeted at one student;
+    # NULL for a teacher test available to the whole institution.
+    target_student_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    rag_strategy: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    difficulty: Mapped[str] = mapped_column(String(32), default="intermediate",
+                                            nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+class TestQuestion(Base):
+    __tablename__ = "test_questions"
+    __test__ = False
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    test_id: Mapped[int] = mapped_column(
+        ForeignKey("tests.id", ondelete="CASCADE"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    qtype: Mapped[str] = mapped_column(
+        Enum(*QUESTION_TYPES, name="question_type", native_enum=False), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)      # expected answer
+    options: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)  # mcq choices
+
+
+class TestAttempt(Base):
+    __tablename__ = "test_attempts"
+    __test__ = False
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    test_id: Mapped[int] = mapped_column(
+        ForeignKey("tests.id", ondelete="CASCADE"), nullable=False)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    score: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    max_score: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                   default=_utcnow, nullable=False)
+
+
+class AttemptAnswer(Base):
+    __tablename__ = "attempt_answers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    attempt_id: Mapped[int] = mapped_column(
+        ForeignKey("test_attempts.id", ondelete="CASCADE"), nullable=False)
+    question_id: Mapped[int] = mapped_column(
+        ForeignKey("test_questions.id", ondelete="CASCADE"), nullable=False)
+    response: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    awarded: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    correct: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    feedback: Mapped[str] = mapped_column(Text, default="", nullable=False)

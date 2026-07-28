@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Learn</h1>
+<div class="card">
+  <p>Pick how you want to work with your classroom material:</p>
+  <p>
+    <a class="btn" href="/web/student/chat">Ask questions (chat)</a>
+    <a class="btn" href="/web/student/lesson">Get a lesson / game</a>
+    <a class="btn" href="/web/student/tests">Take a test</a>
+    <a class="btn ghost" href="/web/student/profile">My profile</a>
+  </p>
+</div>
+
+<div class="card">
+  <h2>Recent conversations</h2>
+  <ul>
+    {% for c in conversations %}
+    <li><a href="/web/student/chat?c={{ c.id }}">{{ c.title or ("Conversation #" ~ c.id) }}</a>
+        <span class="pill">{{ c.rag_strategy }}</span></li>
+    {% else %}<li class="muted">No conversations yet.</li>{% endfor %}
+  </ul>
+</div>
+
+<div class="card">
+  <h2>Available tests</h2>
+  <ul>
+    {% for t in tests %}
+    <li><a href="/web/student/tests/{{ t.id }}">{{ t.title }}</a>
+        <span class="pill">{{ t.origin }}</span></li>
+    {% else %}<li class="muted">No tests yet — generate one from the Tests page.</li>{% endfor %}
+  </ul>
+</div>
+{% endblock %}

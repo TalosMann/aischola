@@ -1,0 +1,59 @@
+# Schola AI — one file selects all three plugin surfaces independently (§3).
+app:
+  name: schola-ai
+  log_level: INFO
+
+store:
+  # Postgres-only (§5). memory:// is rejected by config validation.
+  # Host port 5433 → the compose db container (5432 may be a native Postgres)
+  dsn: ${DATABASE_URL:postgresql+psycopg://schola:schola@localhost:5433/schola}
+  vector_dim: 1024
+
+rag:
+  # Default selection. The pipeline is runtime-selectable from the picker
+  # (GET /rag/strategies) — no_rag | cograg_safe | cograg_official, more later.
+  # Default is the grounded, gate-passing strategy; cograg_official and no_rag
+  # are opt-in comparison options (see §11 caveat + BUILD_NOTES live gate).
+  strategy: cograg_safe
+  top_k: 60
+  min_sources: 1
+
+delivery:
+  default_mode: text_lesson   # student prefs can override per-request
+
+pedagogy:
+  strategy: kolb_disability_v1
+
+embedding:
+  model: BAAI/bge-m3
+  dim: 1024
+  device: auto                # cuda | mps | cpu | auto
+  batch_size: 8
+  max_token_size: 8192
+
+llm:
+  providers:
+    - name: deepseek
+      base_url: https://api.deepseek.com/v1
+      model: deepseek-chat
+      api_key_env: DEEPSEEK_API_KEY
+    - name: siliconflow
+      base_url: https://api.siliconflow.cn/v1
+      model: deepseek-ai/DeepSeek-V3
+      api_key_env: SILICONFLOW_API_KEY
+    - name: zhipu
+      base_url: https://open.bigmodel.cn/api/paas/v4
+      model: glm-4-flash
+      api_key_env: ZHIPU_API_KEY
+    - name: zhipu
+      base_url: https://open.bigmodel.cn/api/paas/v4
+      model: glm-4-flash
+      api_key_env: ZHIPU_API_KEY
+
+working_dir: ./schola_runtime
+
+auth:
+  # Must be ≥32 bytes (enforced at startup). Dev default only — set JWT_SECRET.
+  jwt_secret: ${JWT_SECRET:dev-only-secret-0000000000000000-change-in-production}
+  jwt_algorithm: HS256
+  access_token_minutes: 480    # 8h — comfortable session for dev/testing
