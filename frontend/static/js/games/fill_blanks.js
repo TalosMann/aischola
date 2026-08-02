@@ -1,31 +1,42 @@
-// Fill in the blanks: an input per cloze sentence; check answers on demand.
-// Consumes GamePayload.data = {topic, items:[{sentence, answer}]}.
+// Fill in the blanks: an input per cloze sentence. Check marks each ✓/✗ and
+// reveals the answer where wrong. Consumes
+// GamePayload.data = {topic, items:[{sentence, answer}]}.
 window.Games = window.Games || {};
 window.Games.fill_blanks = function (container, data) {
+  const U = window.Games.util;
+  const items = (data.items || []).filter(it => it && it.answer && it.sentence);
+  if (!items.length) { U.empty(container, 'No fill-in-the-blank sentences could be built for this topic.'); return; }
+
   container.innerHTML = '';
-  const items = data.items || [];
   const inputs = [];
   items.forEach(it => {
-    const block = document.createElement('div'); block.style.margin = '.6rem 0';
+    const block = document.createElement('div'); block.className = 'fb-line';
     const parts = it.sentence.split('_____');
-    const line = document.createElement('div');
-    line.appendChild(document.createTextNode(parts[0] || ''));
-    const inp = document.createElement('input'); inp.style.width = '10rem';
-    inp.style.display = 'inline-block'; inputs.push({inp, answer: it.answer});
-    line.appendChild(inp);
-    line.appendChild(document.createTextNode(parts[1] || ''));
-    block.appendChild(line); container.appendChild(block);
+    block.appendChild(document.createTextNode(parts[0] || ''));
+    const inp = document.createElement('input'); inp.className = 'fb-input';
+    inp.autocomplete = 'off'; inputs.push({ inp, answer: it.answer, block });
+    block.appendChild(inp);
+    block.appendChild(document.createTextNode(parts[1] || ''));
+    const mark = document.createElement('span'); mark.className = 'fb-mark';
+    block.appendChild(mark);
+    container.appendChild(block);
   });
-  const btn = document.createElement('button'); btn.textContent = 'Check';
+
+  const btn = document.createElement('button'); btn.textContent = 'Check answers';
   const out = document.createElement('p'); out.className = 'muted';
+  const norm = s => (s || '').trim().toLowerCase();
   btn.onclick = () => {
     let correct = 0;
-    inputs.forEach(({inp, answer}) => {
-      const ok = inp.value.trim().toLowerCase() === (answer || '').trim().toLowerCase();
-      inp.style.borderColor = ok ? '#2f6f4f' : '#a12';
+    inputs.forEach(({ inp, answer, block }) => {
+      const ok = norm(inp.value) === norm(answer);
+      inp.classList.remove('ok', 'bad'); inp.classList.add(ok ? 'ok' : 'bad');
+      const mark = block.querySelector('.fb-mark');
+      mark.textContent = ok ? '✓' : '✗ ' + answer;
+      mark.className = 'fb-mark ' + (ok ? 'ok' : 'bad');
       if (ok) correct++;
     });
-    out.textContent = 'Correct: ' + correct + ' / ' + inputs.length;
+    out.textContent = 'Correct: ' + correct + ' / ' + inputs.length +
+      (correct === inputs.length ? ' — perfect!' : '');
   };
-  container.appendChild(btn); container.appendChild(out);
+  container.append(btn, out);
 };
