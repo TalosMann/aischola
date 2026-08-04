@@ -97,6 +97,12 @@ class CogRAGSafeStrategy(RAGStrategy):
                                  "n_relations_asserted", "residual_flagged")
                                 if k in r})
 
+    async def retrieve_context(self, namespace: TenantNS, text: str,
+                               top_k: int = 8) -> str:
+        # Fast path delegates to the vendored store (no verify pipeline). The
+        # strict gate stays on `query`, used by chat.
+        return await self._inner.retrieve_context(namespace, text, top_k)
+
     async def get_concept_graph(self, namespace: TenantNS, center: str,
                                 depth: int = 2) -> ConceptGraph:
         return await self._inner.get_concept_graph(namespace, center, depth)

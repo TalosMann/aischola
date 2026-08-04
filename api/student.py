@@ -16,13 +16,23 @@ from core.config import Config
 from core.logging import get_logger
 from sqlalchemy import select
 
+from datetime import datetime, timezone
+
 from assessment.diagnostic import build_diagnostic, record_mastery
+from assessment.explain import (followup_question, grade_explanation,
+                                grounded_reference)
+from assessment.mastery import apply_results
+from assessment.review import apply_review_result, due_count, due_items
 from core.types import SourceRef, inst_ns
-from db.models import Corpus, CorpusTopic, Query, StudentProfile, User
+from db.models import (Corpus, CorpusTopic, LearningSession, Query, ReviewItem,
+                       SessionStep, StudentProfile, User)
 from delivery.factory import REGISTRY as DELIVERY_REGISTRY
 from lessons.service import build_lesson
 from rag.factory import REGISTRY
 from rag.router import RAGRouter
+from sessions.personalize import MIN_SESSIONS, completed_sessions, format_fit
+from sessions.service import (current_step, session_dict, start_session,
+                              step_dict, submit_step_result)
 
 router = APIRouter(prefix="/student", tags=["student"])
 log = get_logger("schola.student")
@@ -190,6 +200,9 @@ class MasteryResult(BaseModel):
     title: str = ""
     correct: int = 0
     total: int = 0
+    # Cognitive level of the activity (Phase D-0): recognition | recall |
+    # association | sequence | application | production. Gates the mastery rung.
+    cognitive: str = "recognition"
 
 
 class MasterySubmit(BaseModel):
@@ -216,3 +229,180 @@ def get_mastery(
     profile = db.get(StudentProfile, user.id)
     m = (profile.interaction_history or {}).get("mastery", {}) if profile else {}
     return {"mastery": m}
+
+
+# ─── Explain-back / Teach-the-AI grading (Phase D-1) ─────────────────────────
+class ExplainGradeRequest(BaseModel):
+    topic: str = Field(min_length=1)
+    text: str = ""                       # the student's explanation / follow-up answer
+    followup: str | None = None          # set on stage 2 → `text` answers this
+    strategy: str | None = None
+
+
+@router.post("/explain/grade", response_model=dict)
+async def explain_grade(
+    body: ExplainGradeRequest, request: Request, cfg: Config = Depends(get_config),
+    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+):
+    if user.institution_id is None:
+        raise HTTPException(status_code=400, detail="User has no institution")
+    key = body.strategy or cfg.rag.strategy
+    if key not in REGISTRY:
+        raise HTTPException(status_code=400, detail=f"Unknown strategy '{key}'")
+    app_state = request.app.state
+    if not app_state.provider.llm_available():
+        raise HTTPException(status_code=503, detail="No language-model provider "
+                            "is configured; teach-the-AI needs one.")
+    reference = await grounded_reference(app_state, cfg, topic=body.topic,
+                                         institution_id=user.institution_id,
+                                         strategy_key=key)
+    if reference is None:
+        raise HTTPException(status_code=422, detail="The corpus can't ground this "
+                            "topic, so the explanation can't be checked against it.")
+    llm = app_state.provider.llm()
+    if body.followup:                    # stage 2 — grade the follow-up answer
+        graded = await grade_explanation(llm, topic=body.followup,
+                                         reference=reference, answer=body.text)
+        return {"stage": 2, "done": True, "followup": None, **graded}
+    graded = await grade_explanation(llm, topic=body.topic, reference=reference,
+                                     answer=body.text)                    # stage 1
+    fu = await followup_question(llm, topic=body.topic, reference=reference)
+    return {"stage": 1, "done": False, "followup": fu, **graded}
+
+
+# ─── Spaced-repetition review (Phase D-1) ────────────────────────────────────
+@router.get("/review/due", response_model=dict)
+def review_due(db: Session = Depends(get_db),
+               user: User = Depends(require_role("student", "teacher",
+                                                 "institution_admin"))):
+    return {"count": due_count(db, user.id)}
+
+
+@router.get("/review", response_model=dict)
+def review_items_due(limit: int = 10, db: Session = Depends(get_db),
+                     user: User = Depends(require_role("student", "teacher",
+                                                       "institution_admin"))):
+    """Due review items (client-graded, like the other games)."""
+    items = due_items(db, user.id, limit=limit)
+    return {"items": [{"id": it.id, "topic_id": it.topic_id,
+                       "question": it.question, "answer": it.answer,
+                       "distractors": list(it.distractors or []),
+                       "cognitive": it.cognitive} for it in items]}
+
+
+class ReviewResult(BaseModel):
+    item_id: int
+    correct: bool = False
+
+
+class ReviewSubmit(BaseModel):
+    results: list[ReviewResult]
+
+
+@router.post("/review/result", response_model=dict)
+def review_result(body: ReviewSubmit, db: Session = Depends(get_db),
+                  user: User = Depends(require_role("student", "teacher",
+                                                    "institution_admin"))):
+    """Apply Leitner scheduling for each reviewed item and fold the outcome into
+    mastery (retention only ever raises the ladder)."""
+    agg: dict[tuple, dict] = {}
+    for r in body.results:
+        item = db.get(ReviewItem, r.item_id)
+        if item is None or item.student_id != user.id:
+            continue
+        apply_review_result(db, item, r.correct)
+        if item.topic_id:
+            k = (item.topic_id, item.cognitive)
+            a = agg.setdefault(k, {"correct": 0, "total": 0})
+            a["correct"] += 1 if r.correct else 0
+            a["total"] += 1
+    if agg:
+        profile = db.get(StudentProfile, user.id)
+        if profile is None:
+            profile = StudentProfile(user_id=user.id)
+            db.add(profile)
+        hist = dict(profile.interaction_history or {})
+        mastery = dict(hist.get("mastery", {}))
+        now = datetime.now(timezone.utc).isoformat()
+        apply_results(mastery, [{"topic_id": tid, "cognitive": cog, **v}
+                                for (tid, cog), v in agg.items()], now=now)
+        hist["mastery"] = mastery
+        profile.interaction_history = hist
+        db.flush()
+    return {"reviewed": len(body.results), "due": due_count(db, user.id)}
+
+
+# ─── Adaptive learning sessions (Phase D-2) ──────────────────────────────────
+class SessionStartRequest(BaseModel):
+    topic: str = Field(min_length=1)
+    topic_id: str | None = None          # structure node id → mastery colours the ball
+    strategy: str | None = None
+
+
+@router.post("/sessions", response_model=dict)
+async def start_learning_session(
+    body: SessionStartRequest, request: Request, cfg: Config = Depends(get_config),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+):
+    if user.institution_id is None:
+        raise HTTPException(status_code=400, detail="User has no institution")
+    if body.strategy and body.strategy not in REGISTRY:
+        raise HTTPException(status_code=400, detail=f"Unknown strategy '{body.strategy}'")
+    if not request.app.state.provider.llm_available():
+        raise HTTPException(status_code=503, detail="No language-model provider "
+                            "is configured; learning sessions need one.")
+    session, step = await start_session(request.app.state, cfg, db, user=user,
+                                        topic_text=body.topic, topic_id=body.topic_id,
+                                        strategy_key=body.strategy)
+    return {"session": session_dict(session), "step": step_dict(step)}
+
+
+@router.get("/sessions/{session_id}", response_model=dict)
+def resume_learning_session(
+    session_id: int, db: Session = Depends(get_db),
+    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+):
+    session = db.get(LearningSession, session_id)
+    if session is None or session.student_id != user.id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"session": session_dict(session), "step": step_dict(current_step(db, session))}
+
+
+class StepResultRequest(BaseModel):
+    correct: int = 0
+    total: int = 0
+    missed: list[str] = []               # correct answers the student failed
+
+
+@router.post("/sessions/{session_id}/steps/{step_id}/result", response_model=dict)
+async def submit_session_step(
+    session_id: int, step_id: int, body: StepResultRequest, request: Request,
+    cfg: Config = Depends(get_config), db: Session = Depends(get_db),
+    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+):
+    session = db.get(LearningSession, session_id)
+    if session is None or session.student_id != user.id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    step = db.get(SessionStep, step_id)
+    if step is None or step.session_id != session.id:
+        raise HTTPException(status_code=404, detail="Step not found")
+    if session.status != "active":
+        return {"done": True, "session": session_dict(session)}
+    nstep = await submit_step_result(request.app.state, cfg, db, user=user,
+                                     session=session, step=step, result=body.model_dump())
+    if nstep is None:
+        return {"done": True, "session": session_dict(session)}
+    return {"done": False, "step": step_dict(nstep), "session": session_dict(session)}
+
+
+@router.get("/format-fit", response_model=dict)
+def my_format_fit(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+):
+    """Which learning formats fit this student best (D-3), and whether there's
+    enough history yet to personalize their session ordering."""
+    n = completed_sessions(db, user.id)
+    return {"formats": format_fit(db, user.id), "sessions": n,
+            "personalizing": n >= MIN_SESSIONS}

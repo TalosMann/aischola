@@ -36,14 +36,28 @@ def _fill_blanks(cfg):
     return FillBlanksMode(cfg)
 
 
+def _sequence(cfg):
+    from delivery.modes.sequence import SequenceMode
+    return SequenceMode(cfg)
+
+
+def _explain_back(cfg):
+    from delivery.modes.explain_back import ExplainBackMode
+    return ExplainBackMode(cfg)
+
+
 # Add a delivery mode / game = one line here + its module. The frontend switches
 # on the DeliveryPayload; adding a game never touches the Python core (§5).
+# (Spaced-repetition review is NOT a delivery mode — it's student/due-based, not
+# topic-content-based; it lives behind /student/review + spaced_review.js.)
 REGISTRY: dict[str, Callable[..., DeliveryMode]] = {
     "text_lesson": _text_lesson,
     "audio_script": _audio_script,
     "bubble_shooter": _bubble_shooter,
     "match_word": _match_word,
     "fill_blanks": _fill_blanks,
+    "sequence": _sequence,
+    "explain_back": _explain_back,
 }
 
 

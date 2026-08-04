@@ -20,10 +20,15 @@ router = APIRouter(prefix="/profiles", tags=["profiles"])
 log = get_logger("schola.profiles")
 
 
+EDUCATION_LEVELS = ("kindergarten", "elementary", "middle_school",
+                    "high_school", "college")
+
+
 class ProfileBody(BaseModel):
     kolb_position: str = Field(default="", max_length=64)
     modality_preference: str = Field(default="", max_length=64)
     declared_disabilities: list[str] = Field(default_factory=list)
+    education_level: str = Field(default="high_school", max_length=32)
 
 
 class ProfileResponse(BaseModel):
@@ -31,15 +36,18 @@ class ProfileResponse(BaseModel):
     kolb_position: str
     modality_preference: str
     declared_disabilities: list[str]
+    education_level: str
 
 
 def _resp(user_id: int, p: StudentProfile | None) -> ProfileResponse:
     if p is None:
         return ProfileResponse(user_id=user_id, kolb_position="",
-                               modality_preference="", declared_disabilities=[])
+                               modality_preference="", declared_disabilities=[],
+                               education_level="high_school")
     return ProfileResponse(user_id=user_id, kolb_position=p.kolb_position,
                            modality_preference=p.modality_preference,
-                           declared_disabilities=list(p.declared_disabilities or []))
+                           declared_disabilities=list(p.declared_disabilities or []),
+                           education_level=p.education_level or "high_school")
 
 
 def _upsert(db: Session, user_id: int, body: ProfileBody) -> StudentProfile:
@@ -50,6 +58,8 @@ def _upsert(db: Session, user_id: int, body: ProfileBody) -> StudentProfile:
     p.kolb_position = body.kolb_position
     p.modality_preference = body.modality_preference
     p.declared_disabilities = body.declared_disabilities   # declared only (§12)
+    p.education_level = (body.education_level if body.education_level in EDUCATION_LEVELS
+                        else "high_school")
     db.flush()
     return p
 

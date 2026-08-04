@@ -594,3 +594,178 @@ profile, documented in `diagnostic.py`. If it ever needs to be authoritative
 **Perf note:** `build_diagnostic` runs LLM generation per topic synchronously
 (route + generate ×N topics), so the button can take a while on a real model;
 capped at `max_topics=8`, `per_topic=3`. Background-task it if it gets slow.
+
+## Phase D — Adaptive Learning Sessions (in progress)
+
+Approved plan: interleaved learn→game→adapt sessions, per-student personalized,
+with cognitive-level-gated mastery + three new games. Locked decisions:
+**server-persisted sessions**; personalize by **0.6·mastery-gain + 0.4·engagement**
+(random first, epsilon-greedy after ~3 sessions). Plan file:
+`~/.claude/plans/how-to-switch-model-giggly-fox.md`. Four checkpointed sub-phases.
+
+### D-0 — Cognitive-gated mastery (done 2026-07-28)
+`assessment/mastery.py` — `COGNITIVE_RUNG` (recognition→beginner, recall/
+association→intermediate, sequence/application→master, production→scholar),
+`passing` (≥0.7 over ≥2 attempts), `gated_level`, `apply_results` (accumulates
+per-cognitive tallies; **high-water mark** — only raises). `mastery_for` moved
+here (re-exported from `diagnostic.py`, unchanged). The plain diagnostic keeps
+its ratio→ladder placement (recognition-tagged); sessions gate/raise off the
+same record. `MasteryResult.cognitive` added. Tests: `test_mastery.py` (6).
+
+### D-1 — Three new games (done 2026-07-28)
+- **Sequence/timeline**: `LessonContent.sequence` (new field) from synthesis
+  (`SYNTHESIS_PROMPT` fills it ONLY when the source is ordered); pedagogy adapt +
+  `_lesson_json` pass it through; `delivery/modes/sequence.py` → `{topic, order}`;
+  `sequence.js` (↑/↓ reorder → Check). Cognitive: sequence.
+- **Explain-back / Teach-the-AI**: `delivery/modes/explain_back.py` → `{topic,
+  concept}` (answer key never sent); `assessment/explain.py` (grounded reference
+  + `grade_explanation` + `followup_question`); `POST /student/explain/grade`
+  (stage 1 → grounded follow-up → stage 2; 503 no-LLM, 422 ungroundable);
+  `explain_back.js`. Cognitive: production.
+- **Spaced-repetition**: `review_items` table (Alembic `b7c1a9d2e3f4`, Leitner
+  boxes 1–5); `assessment/review.py` (`enqueue_miss`/`due_items`/`due_count`/
+  `apply_review_result`); `GET /student/review[/due]`, `POST /student/review/result`
+  (applies Leitner + folds into mastery); `spaced_review.js` + a "Review due (N)"
+  button. Enqueue-on-miss wires in during D-2 (sessions), so the queue is empty
+  until then.
+- All registered in `delivery/factory.py` + lesson dropdown/scripts; shared
+  `window.Games.util.report(container,{correct,total})` (first report wins) lets
+  D-2 sessions capture client-graded results. Tests: `test_review.py`,
+  `test_d1_games.py`, extended delivery conformance. **Suite: 186 passed / 7 skipped.**
+
+### Fast content-retrieval path (fix, 2026-07-28)
+**Problem:** lessons/games were slow and bubble shooter sometimes came up empty.
+Cause: lessons ran the full cograg_safe zero-hallucination pipeline
+(classify + assertion + one verify LLM call per candidate fact/relation = 6–20
+remote calls) then a synthesis call; and that pipeline *declines* topics it can't
+verify relationally, leaving synthesis with no source → no Q&A. (The index is NOT
+rebuilt per query — instances/packs are cached per namespace.)
+**Fix:** added `RAGStrategy.retrieve_context(namespace, text, top_k)` — one direct
+vector query returning top-k chunk text, NO verify pipeline (cograg_official
+implements; cograg_safe delegates; base/no_rag return ""). Rewired
+`lessons.service.build_lesson`, `assessment.generation.generate_questions`, and
+`assessment.explain.grounded_reference` to synthesize from this fast context
+(1 embedding + 1 LLM call), falling back to the flagged base LLM when the corpus
+has nothing. **Chat still uses the strict `query` pipeline** — the per-claim gate
+matters there. Tradeoff: lessons/games/tests trade the multi-pass gate for speed +
+reliable material (still corpus-grounded via the synthesis prompt). Fake double
+gained `retrieve_context`. Suite still 186/7.
+### Target design — HYBRID precomputed + dynamic content (per user, 2026-07-28)
+Lesson/game content has two layers:
+
+1. **Precomputed baseline (warm cache).** When the teacher builds the topic map,
+   precompute + persist per-topic content (script + Q&A + sequence) so games load
+   instantly with zero play-time LLM latency; regenerate on corpus change. Store
+   in a `topic_content` table (or a persistent synthesis cache) keyed by
+   (topic_id, strategy).
+2. **Dynamic, student-specific layer.** As a student learns, generate NEW
+   questions and **follow new topic threads specific to that student** — not
+   limited to the precomputed set. Two kinds:
+   - **In-corpus deepening** — more/harder Q&A on a subtopic via the fast
+     `retrieve_context` path (still corpus-grounded).
+   - **Explorative / off-corpus threads** — an explorative learner drills into
+     something the corpus doesn't cover (studying the French Revolution, they dive
+     into *Madame du Barry*). The system follows that thread and generates
+     lessons/games for it. This LEAVES the corpus → it is **base-LLM general
+     knowledge, NOT corpus-grounded**, and MUST be flagged like an out-of-scope
+     answer ("not from your corpus — please verify") and kept structurally
+     distinct from grounded/cited content. (Optionally ground later via a web /
+     global tier.)
+
+   Whether to *offer* exploration threads is a personalization decision (D-3):
+   explorative profiles get more off-corpus depth; others stay on the grounded
+   path. Dynamic content is cached per (student, thread) so a followed thread is
+   instant on return.
+
+**Hallucination stance for the hybrid:** grounded (corpus) content keeps the
+project's grounding discipline; explorative off-corpus content is explicitly
+un-grounded and flagged — never silently mixed with corpus-cited content. Same
+corpus/general split the chat SYNTHESIS mode and the router's `out_of_scope` flag
+already model. Slots in as a precompute step alongside D-2, with explorative
+threads as **D-4** (after personalization provides the "explorative" signal).
+
+### Design decision — provenance-labeled content + student flexibility (build later)
+Shift the stance from "prevent hallucination" to **"attribute every claim."**
+Every generated item carries a SOURCE label + citation: **corpus** (chunk cites) |
+**LLM parametric knowledge** | **web search**. The student sets a **strictness
+level** in their profile — strict corpus-only → graded flexibility → full
+explorative (LLM/web allowed) — which governs what the pipeline may draw on and
+how prominently non-corpus content is flagged. Corpus content stays cited to
+chunks; LLM/web content is labeled as such and never presented as corpus-grounded.
+This generalizes the current two-tier `out_of_scope` flag into an N-level,
+per-student, per-claim provenance model. Lets students *wander* (the Madame du
+Barry case) while keeping every source honest. Build after D-2/D-4.
+
+### D-2 — Session orchestrator (done 2026-07-28)
+The interleaved learn→game→adapt session, server-persisted. **Exit — full suite
+189 passed / 7 skipped**; `test_sessions.py` walks a whole session network-free
+(start → step through every activity → a miss inserts a focused re-explanation +
+enqueues the item for review + climbs cognitive-gated mastery → completes; plus
+resume + ownership/auth).
+
+**Built:**
+- Tables `learning_sessions` (topic, `plan` JSONB of step kinds, `position`,
+  status, `content` = the once-synthesized LessonContent + source) + `session_steps`
+  (kind, cognitive, content, result) — Alembic `c8e2f1a4d6b9`.
+- `sessions/planner.py` — `KIND_COGNITIVE`, `build_plan` (explain → a few content
+  games the material supports → teach-the-AI; random in D-2; `pick`/`shuffle`
+  injectable for tests).
+- `sessions/service.py` — **one synthesis per session** (fast `retrieve_context` +
+  one LLM call; every step materialized deterministically from it). `submit_step_result`
+  applies cognitive-gated mastery keyed by the topic node id, enqueues missed Q&A
+  for spaced review, and on a miss **inserts an `explain_focus` step**
+  (`synthesize_focus`, grounded, only re-teaching what was missed) before the next
+  activity. Resume via `current_step`.
+- Endpoints `POST /student/sessions`, `GET /student/sessions/{id}`,
+  `POST /student/sessions/{id}/steps/{step_id}/result`.
+- Frontend `session.js` step-machine (renders explanation text or a game via
+  `window.Games[...]`, captures the game's result, posts, advances; progress bar +
+  cognitive badge + out-of-scope flag; completion card recolours the ball).
+- Games now report `{correct,total,missed}` via `common.js` `report` +
+  `container._onResult` (bubble/match/fill track `missed` = fumbled answers so the
+  server can enqueue + focus; sequence/explain-back report score only).
+- Lesson page: ball/list clicks + a **▶ Learn** button launch sessions
+  (`window.startLearningSession`); the format dropdown + **Practice** stays for
+  single-format testing. Dark session-runner CSS.
+
+Note (per the hybrid design above): a session synthesizes ONCE and reuses it for
+every step — this is the "precompute for the duration of the session" seed of the
+warm-cache layer; persisting per-topic content across sessions is the next step.
+
+**D-2 tuning (2026-07-28, post-review):**
+- **Full-screen session** — the runner is now a fixed full-screen overlay
+  (`session.js` frame: sticky top bar with topic + progress + ✕ exit, centered
+  scroll column), not an inline panel under the ball.
+- **Click selects, doesn't launch** — a ball/list click fills the topic box +
+  remembers the node id (`window.selectTopic`); ▶ Learn starts the session.
+- **Interleaved + all games** — planner emits `explain→game→explain→game→…→
+  teach_ai` (a beat before EACH game), includes every game the content supports
+  (3-4), and a miss turns the *next* beat into the focused re-explanation.
+- **Profile-driven explanation level** — new `student_profiles.education_level`
+  column (Alembic `d9f3a1b7c2e5`, default `high_school`; kindergarten → college),
+  editable on the profile page. `synthesize(..., level=)` pitches depth/vocabulary
+  accordingly (richer paragraphs, not one-liners); cache key now
+  `(query_hash, strategy, level)`. Threaded through both the session and
+  single-lesson paths. **Run `alembic upgrade head` on any existing DB.**
+
+## D-3 — Personalization (done 2026-07-28)
+Sessions streamline to the format(s) best suited to each student. **Exit — full
+suite 194 passed / 7 skipped**; `test_personalize.py` covers the blend math, the
+explore→personalize switch, best-fit ranking, and gate coverage.
+
+**Built:** `sessions/personalize.py` — per-format blended
+`score = 0.6*accuracy + 0.4*completion` aggregated from the student's own
+`session_steps` (no new tables). `personalized_order` orders a session's games
+best-fit-first once the student has ≥3 completed sessions, **epsilon-greedy**
+(ε=0.2) so it keeps exploring; before that it's random. It only REORDERS the
+supported games — never drops one — so every cognitive gate the content can
+exercise stays covered. `build_plan(order_games=…)` takes the ordering;
+`start_session` supplies it. `GET /student/format-fit` + a read-only "Format fit"
+readout on the profile page (per-format % fit, and whether personalizing yet).
+
+**Phase D complete.** Full adaptive loop: click a topic → full-screen session that
+interleaves level-pitched explanations with games (ordered to the student),
+focused re-explanation on misses, cognitive-gated mastery on the ball, missed
+items queued for spaced review, and format ordering that adapts as data grows.
+Next candidates: the hybrid precompute/warm-cache + explorative off-corpus threads
+(D-4), the provenance-labeled flexibility model, or Phase 9 hardening.

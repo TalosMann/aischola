@@ -20,7 +20,8 @@ def test_registry_population_matches_phase():
     assert set(RAG_REGISTRY) == {"no_rag", "cograg_safe", "cograg_official"}
     assert set(PEDAGOGY_REGISTRY) == {"kolb_disability_v1"}
     assert set(DELIVERY_REGISTRY) == {"text_lesson", "audio_script",
-                                      "bubble_shooter", "match_word", "fill_blanks"}
+                                      "bubble_shooter", "match_word", "fill_blanks",
+                                      "sequence", "explain_back"}
 
 
 def test_abcs_are_abstract():

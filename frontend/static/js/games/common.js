@@ -20,4 +20,12 @@ window.Games.util = {
       '<p class="ge-hint">Try the <b>Text</b> format from the dropdown, or pick ' +
       'another topic — games need question/answer pairs the corpus can support.</p></div>';
   },
+  // A game reports its result ({correct, total}) exactly once. A learning
+  // session (Phase D-2) sets container._onResult to capture it; standalone play
+  // (single-mode lesson) leaves it unset, so this is a harmless no-op.
+  report(container, result) {
+    if (!container || container._reported) return;
+    container._reported = true;
+    if (typeof container._onResult === 'function') container._onResult(result);
+  },
 };

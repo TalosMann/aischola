@@ -105,6 +105,19 @@ class CogRAGOfficialStrategy(RAGStrategy):
                            backend=self.name, namespace=namespace,
                            mode=self._query_mode, ok=ok)
 
+    async def retrieve_context(self, namespace: TenantNS, text: str,
+                               top_k: int = 8) -> str:
+        """Top-k chunk text straight from the vector store — the fast path for
+        lesson/game synthesis (no assertion/verify LLM passes)."""
+        rag = self._rag(namespace)
+        try:
+            hits = await rag.chunks_vdb.query(text, top_k=top_k)
+            chunks = await rag.text_chunks.get_by_ids([h["id"] for h in hits])
+            parts = [((c or {}).get("content", "") or "").strip() for c in chunks]
+            return "\n\n".join(p for p in parts if p).strip()
+        except Exception:
+            return ""
+
     async def _top_sources(self, rag, text: str, k: int = 5) -> list[SourceRef]:
         try:
             hits = await rag.chunks_vdb.query(text, top_k=k)

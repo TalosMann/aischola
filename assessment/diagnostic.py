@@ -22,30 +22,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from assessment.generation import generate_questions
+# The mastery model lives in assessment.mastery (Phase D-0). Re-exported here so
+# existing imports (and tests) keep working; the diagnostic is a recognition-only
+# placement that uses the ratio-based `mastery_for`.
+from assessment.mastery import MASTERY_LEVELS, mastery_for  # noqa: F401
 from core.config import Config
 from core.logging import get_logger
 from db.models import Corpus, CorpusTopic, StudentProfile
 
 log = get_logger("schola.diagnostic")
-
-# Ascending mastery ladder. Index = rank; used by the UI legend too.
-MASTERY_LEVELS = ("not_learnt", "beginner", "intermediate", "master", "scholar")
-
-
-def mastery_for(correct: int, total: int) -> str:
-    """Map a per-topic score ratio onto the mastery ladder."""
-    if total <= 0:
-        return "not_learnt"
-    r = correct / total
-    if r <= 0:
-        return "not_learnt"
-    if r < 0.4:
-        return "beginner"
-    if r < 0.7:
-        return "intermediate"
-    if r < 1.0:
-        return "master"
-    return "scholar"
 
 
 def fundamental_topics(db: Session, institution_id: int) -> list[CorpusTopic]:
@@ -102,11 +87,21 @@ def record_mastery(db: Session, user_id: int, results: list[dict]) -> dict:
     agg_c = agg_t = 0
     for r in results:
         c, t = int(r.get("correct", 0)), int(r.get("total", 0))
+        cog = r.get("cognitive", "recognition")
         agg_c += c
         agg_t += t
-        mastery[r["topic_id"]] = {"level": mastery_for(c, t), "correct": c,
-                                  "total": t, "title": r.get("title", ""),
-                                  "at": now}
+        # Placement level via the ratio (full ladder); also seed the cognitive
+        # tally so later sessions can gate/raise off the same record.
+        entry = dict(mastery.get(r["topic_id"]) or {})
+        buckets = dict(entry.get("cognitive") or {})
+        b = dict(buckets.get(cog) or {"correct": 0, "total": 0})
+        b["correct"] += c
+        b["total"] += t
+        buckets[cog] = b
+        entry.update({"level": mastery_for(c, t), "correct": c, "total": t,
+                      "title": r.get("title", entry.get("title", "")),
+                      "cognitive": buckets, "at": now})
+        mastery[r["topic_id"]] = entry
     hist["mastery"] = mastery
     if agg_t:
         assessments = list(hist.get("assessments", []))

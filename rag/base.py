@@ -31,6 +31,15 @@ class RAGStrategy(ABC):
         `ok=False` when no grounded answer was possible — this signal must be
         structural and trustworthy (§12), not substring-matched."""
 
+    async def retrieve_context(self, namespace: TenantNS, text: str,
+                               top_k: int = 8) -> str:
+        """Raw grounded context (concatenated top-k chunk text) for FAST
+        lesson/game/test synthesis — one vector query, NO verification pipeline.
+        Used by lessons, question generation, and teach-the-AI references, NOT by
+        chat (which keeps the strict per-claim gate via `query`). Default: no
+        corpus context; corpus-backed strategies override."""
+        return ""
+
     @abstractmethod
     async def get_concept_graph(self, namespace: TenantNS, center: str,
                                 depth: int = 2) -> ConceptGraph:

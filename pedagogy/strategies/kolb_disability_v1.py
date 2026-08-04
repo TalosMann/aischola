@@ -101,7 +101,9 @@ class KolbDisabilityV1(PedagogyStrategy):
                   if framing else content.script)
 
         # Return a NEW LessonContent — never mutate the input (a shared object
-        # in the lesson pipeline).
+        # in the lesson pipeline). Pass through content fields (qa_pairs,
+        # sequence) unchanged; this strategy adapts framing, not the items.
         return LessonContent(topic=content.topic, script=script,
-                             qa_pairs=content.qa_pairs, sources=content.sources,
+                             qa_pairs=content.qa_pairs, sequence=content.sequence,
+                             sources=content.sources,
                              difficulty=content.difficulty, meta=meta)

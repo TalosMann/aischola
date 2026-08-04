@@ -26,17 +26,18 @@ window.Games.fill_blanks = function (container, data) {
   const out = document.createElement('p'); out.className = 'muted';
   const norm = s => (s || '').trim().toLowerCase();
   btn.onclick = () => {
-    let correct = 0;
+    let correct = 0; const missed = [];
     inputs.forEach(({ inp, answer, block }) => {
       const ok = norm(inp.value) === norm(answer);
       inp.classList.remove('ok', 'bad'); inp.classList.add(ok ? 'ok' : 'bad');
       const mark = block.querySelector('.fb-mark');
       mark.textContent = ok ? '✓' : '✗ ' + answer;
       mark.className = 'fb-mark ' + (ok ? 'ok' : 'bad');
-      if (ok) correct++;
+      if (ok) correct++; else missed.push(answer);
     });
     out.textContent = 'Correct: ' + correct + ' / ' + inputs.length +
       (correct === inputs.length ? ' — perfect!' : '');
+    U.report(container, { correct, total: inputs.length, missed });   // first check = the attempt
   };
   container.append(btn, out);
 };

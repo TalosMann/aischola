@@ -22,6 +22,7 @@ def to_dataclass(user_id: int, orm: ProfileORM | None) -> ProfileDC:
         kolb_position=orm.kolb_position or "",
         declared_disabilities=list(orm.declared_disabilities or []),
         modality_preference=orm.modality_preference or "",
+        education_level=orm.education_level or "high_school",
         interaction_history=dict(orm.interaction_history or {}),
     )
 

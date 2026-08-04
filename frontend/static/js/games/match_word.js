@@ -17,9 +17,16 @@ window.Games.match_word = function (container, data) {
   const status = document.createElement('p'); status.className = 'muted match-status';
   container.appendChild(status);
   let selTerm = null, matched = 0;
-  const setStatus = () => status.textContent =
-    matched === pairs.length ? '✓ All ' + pairs.length + ' matched — nice work!'
-                             : 'Matched ' + matched + ' / ' + pairs.length;
+  const missed = new Set();                            // terms mispaired at least once
+  const setStatus = () => {
+    status.textContent =
+      matched === pairs.length ? '✓ All ' + pairs.length + ' matched — nice work!'
+                               : 'Matched ' + matched + ' / ' + pairs.length;
+    if (matched === pairs.length) {
+      U.report(container, { correct: pairs.length - missed.size,
+                            total: pairs.length, missed: [...missed] });
+    }
+  };
 
   function item(text, col) {
     const d = document.createElement('div'); d.className = 'match-item';
@@ -44,6 +51,7 @@ window.Games.match_word = function (container, data) {
       } else {
         el.classList.add('wrong'); const s = selTerm;
         s.classList.add('wrong');
+        missed.add(pairs[+s.dataset.i].term);          // term = qa answer (for review)
         setTimeout(() => { el.classList.remove('wrong'); s.classList.remove('wrong'); }, 420);
       }
     };

@@ -37,12 +37,15 @@ function slerp(a, b, t) {
            .add(bn.multiplyScalar(Math.sin(t * th) / s));
 }
 
-function startLesson(title) {
+function startLesson(title, topicId) {
+  // Clicking a node/topic SELECTS it (fills the search box + remembers its id);
+  // the student then presses ▶ Learn or Practice. It does not auto-launch.
+  if (typeof window.selectTopic === 'function') {
+    window.selectTopic(title, topicId);
+    return;
+  }
   const topic = document.getElementById('topic');
-  if (!topic) return;
-  topic.value = title;
-  document.getElementById('go')?.click();
-  document.getElementById('lesson')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (topic) { topic.value = title; if (topicId) topic.dataset.topicId = topicId; }
 }
 
 export async function renderPoincare(container) {
@@ -93,13 +96,13 @@ export async function renderPoincare(container) {
     const mnote = mk ? `Mastery: ${(MASTERY[mk.level] || {}).label || mk.level}` : '';
     rn.push({ label: t.title, summary: [t.summary, mnote].filter(Boolean).join(' · '),
               color, hex, isCenter: false, level: 1, pos: p, parent: center.pos,
-              topic: t.title });
+              topic: t.title, topicId: t.id });
     (subs[t.id] || []).forEach((s, j) => {
       const tan = new THREE.Vector3(-p.y, p.x, 0.0001).normalize();
       const sp = p.clone().add(tan.multiplyScalar(0.28 + 0.06 * j))
                   .add(new THREE.Vector3(0, 0.1 * (j % 2 ? 1 : -1), 0)).normalize();
       rn.push({ label: s.title, summary: s.summary || '', color, hex, isCenter: false,
-                level: 2, pos: sp, parent: p, topic: s.title });
+                level: 2, pos: sp, parent: p, topic: s.title, topicId: s.id });
     });
   });
 
@@ -117,7 +120,7 @@ export async function renderPoincare(container) {
       li.innerHTML = `<span class="dot" style="background:${hex}"></span>` +
                      `<span class="t">${t.title}</span>${level}`;
       li.title = t.summary || '';
-      li.onclick = () => startLesson(t.title);
+      li.onclick = () => startLesson(t.title, t.id);
       listEl.appendChild(li);
     });
     if (!fundamentals.length) listEl.innerHTML = '<li class="muted" style="color:#36506a">No topics.</li>';
@@ -221,7 +224,7 @@ export async function renderPoincare(container) {
     tip.style.borderColor = nd.hex + '55';
     tip.innerHTML = `<div class="tt" style="color:${nd.hex}">${nd.label}</div>` +
       `<div class="ts">${nd.summary || ''}</div>` +
-      (nd.topic ? '<div class="tc">CLICK TO LEARN →</div>' : '');
+      (nd.topic ? '<div class="tc">CLICK TO SELECT →</div>' : '');
     tip.style.left = Math.min(x + 16, W - 250) + 'px';
     tip.style.top = (y - 90 < 8 ? y + 16 : y - 90) + 'px';
   };
@@ -259,7 +262,7 @@ export async function renderPoincare(container) {
     if (hit) {
       const wp = new THREE.Vector3(); hit.object.getWorldPosition(wp);
       const nd = hit.object.userData;
-      if (wp.clone().normalize().dot(CAM) > 0.05 && nd.topic) startLesson(nd.topic);
+      if (wp.clone().normalize().dot(CAM) > 0.05 && nd.topic) startLesson(nd.topic, nd.topicId);
     }
   };
   // Single-click selects a topic; delayed so a double-click can cancel it.

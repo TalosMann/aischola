@@ -113,6 +113,15 @@ class FakeGroundedStrategy(RAGStrategy):
         return QueryResult(answer="", backend=self.name, namespace=namespace,
                            mode=self._mode, ok=False)
 
+    async def retrieve_context(self, namespace, text, top_k=8) -> str:
+        """Fast-path source: concatenated content of stored docs whose text
+        shares a query term (mirrors `query`'s matching, minus the pipeline)."""
+        docs = self.store.get(namespace, [])
+        terms = {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 3}
+        hits = [d.content for d in docs
+                if any(t in d.content.lower() for t in terms)]
+        return "\n\n".join(hits[:top_k])
+
     async def get_concept_graph(self, namespace, center, depth=2) -> ConceptGraph:
         return ConceptGraph(center=center)
 

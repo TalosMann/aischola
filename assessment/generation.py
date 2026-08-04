@@ -17,7 +17,6 @@ import re
 
 from core.logging import get_logger
 from core.types import inst_ns
-from rag.router import RAGRouter
 
 log = get_logger("schola.assessment.gen")
 
@@ -98,19 +97,17 @@ async def generate_questions(app_state, cfg, *, topic: str, institution_id: int,
                              qtypes: tuple[str, ...] = ("mcq", "short_answer")
                              ) -> list[dict]:
     provider = app_state.provider
-    router = RAGRouter(provider.get(strategy_key),
-                       global_strategy=provider.get("no_rag"),
-                       min_sources=cfg.rag.min_sources)
-    routed = await router.query_classroom(topic, inst_ns(institution_id),
-                                           top_k=cfg.rag.top_k)
-    # Generate ONLY from an institutionally-grounded answer — never from the
-    # base-LLM fallback (a test must be about the corpus).
-    if routed.out_of_scope or not routed.result.ok or not routed.result.answer.strip():
+    # FAST grounded source: top-k chunks straight from the corpus (no verify
+    # pipeline). Generate ONLY from corpus content — no context → no questions
+    # (never fabricate a test from outside the corpus).
+    source = await provider.get(strategy_key).retrieve_context(
+        inst_ns(institution_id), topic, top_k=6)
+    if not source.strip():
         log.info("assessment.gen_no_grounding", topic=topic)
         return []
     llm = provider.llm()
     prompt = GEN_PROMPT.format(n=num_questions, difficulty=difficulty, topic=topic,
-                               source=routed.result.answer, types=_types_clause(qtypes))
+                               source=source, types=_types_clause(qtypes))
     parsed = _parse(await llm(prompt)) or _parse(await llm(prompt + STRICT))
     if parsed is None:
         log.warning("assessment.gen_unparseable", topic=topic)

@@ -124,6 +124,9 @@ class LessonContent:
     topic: str
     script: str
     qa_pairs: list[QAPair] = field(default_factory=list)
+    # Ordered steps/events when the material is procedural/sequential (feeds the
+    # Sequence/Timeline game). Empty when the topic isn't naturally ordered.
+    sequence: list[str] = field(default_factory=list)
     sources: list[SourceRef] = field(default_factory=list)
     difficulty: str = "intermediate"
     meta: dict = field(default_factory=dict)
@@ -166,4 +169,5 @@ class StudentProfile:
     # Declared only — teacher- or student-written, NEVER inferred (§12).
     declared_disabilities: list[str] = field(default_factory=list)
     modality_preference: str = ""
+    education_level: str = "high_school"
     interaction_history: dict = field(default_factory=dict)

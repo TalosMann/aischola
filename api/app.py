@@ -26,8 +26,11 @@ async def lifespan(app: FastAPI):
     cfg: Config = load_config()
     configure_logging(cfg.app.log_level)
     app.state.cfg = cfg
-    # pool_pre_ping so /health reflects live DB reachability, not a stale pool
-    app.state.engine = create_engine(cfg.store.dsn, pool_pre_ping=True)
+    # pool_pre_ping so /health reflects live DB reachability, not a stale pool;
+    # connect_timeout so an unreachable Postgres fails fast (a clear 503) instead
+    # of hanging the request — matters when the local Docker db flaps.
+    app.state.engine = create_engine(cfg.store.dsn, pool_pre_ping=True,
+                                     connect_args={"connect_timeout": 5})
     app.state.sessionmaker = sessionmaker(bind=app.state.engine,
                                           expire_on_commit=False)
     # Runtime RAG picker: one provider caches strategies + shares embedder/LLM.

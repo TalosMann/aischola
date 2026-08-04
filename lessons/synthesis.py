@@ -20,9 +20,27 @@ from core.types import LessonContent, QAPair, QueryResult
 
 log = get_logger("schola.synthesis")
 
+# Depth/vocabulary the explanation is pitched at (from the student's profile).
+LEVEL_AUDIENCE = {
+    "kindergarten": "a 5-year-old: very simple words, very short sentences, concrete everyday examples",
+    "elementary": "an 8-10 year-old: simple language and familiar examples, gentle pacing",
+    "middle_school": "a 12-13 year-old: clear language with key terms briefly explained",
+    "high_school": "a high-school student (15-17): clear and reasonably detailed, standard terminology",
+    "college": "a college student: precise and detailed, comfortable with field-specific terminology",
+}
+
+
+def audience_for(level: str) -> str:
+    return LEVEL_AUDIENCE.get(level or "high_school", LEVEL_AUDIENCE["high_school"])
+
+
 SYNTHESIS_PROMPT = """You are a teacher creating a short lesson STRICTLY from the SOURCE below.
 Use ONLY facts stated in the SOURCE — never add outside knowledge. If the SOURCE
 is thin, produce a shorter lesson rather than inventing content.
+
+Pitch the explanation for {audience}. Explain to a genuinely useful degree of
+detail for that level — do NOT reduce it to one-liners; give enough to actually
+understand the idea.
 
 TOPIC: {topic}
 
@@ -31,14 +49,18 @@ SOURCE:
 
 Return ONLY JSON in exactly this form:
 {{
-  "script": "<a clear 1-3 paragraph explanation of the topic, grounded in the SOURCE>",
+  "script": "<a clear explanation as 3-5 ordered sections from basic to more detailed, EACH a short paragraph of 2-4 sentences at the target level, SEPARATED BY A BLANK LINE, grounded in the SOURCE>",
   "qa_pairs": [
     {{"question": "<a question answerable from the SOURCE>",
       "answer": "<concise correct answer, ideally a term or short phrase>",
       "distractors": ["<plausible wrong option>", "<another>"]}}
-  ]
+  ],
+  "sequence": ["<step or event 1>", "<step 2>", "..."]
 }}
-Produce 3-6 qa_pairs when the SOURCE supports it; fewer if it does not."""
+Produce 3-6 qa_pairs when the SOURCE supports it; fewer if it does not.
+Fill "sequence" ONLY if the SOURCE describes a genuine order (steps of a
+process, chronological events); list the items IN their correct order, 3-7
+items. If there is no natural order, return "sequence": []."""
 
 # Weak models sometimes emit almost-valid JSON (stray braces, trailing commas).
 # On a parse failure we re-ask once with this firmer instruction appended.
@@ -50,6 +72,31 @@ STRICT_SUFFIX = ("\n\nIMPORTANT: Return ONLY the JSON object and nothing else. "
 
 def query_hash(text: str) -> str:
     return hashlib.md5(text.strip().lower().encode()).hexdigest()
+
+
+FOCUS_PROMPT = """A student just struggled with these points about {topic}:
+{missed}
+
+Re-explain ONLY those points, clearly and simply, using ONLY the SOURCE below —
+never add outside facts. 2-4 short sentences, encouraging in tone.
+
+SOURCE:
+{source}
+
+Return plain text (no JSON, no headings)."""
+
+
+async def synthesize_focus(llm, topic: str, source: str, missed: list[str]) -> str:
+    """A short, grounded re-explanation targeting exactly what a student got
+    wrong (Phase D-2 focused re-explanation). Empty when there's nothing to
+    focus on or no source to ground it in."""
+    missed = [m for m in (missed or []) if m]
+    if not missed or not (source or "").strip():
+        return ""
+    raw = await llm(FOCUS_PROMPT.format(
+        topic=topic, missed="\n".join(f"- {m}" for m in missed),
+        source=source[:8000]))
+    return (raw or "").strip()
 
 
 def _parse(raw: str) -> dict | None:
@@ -73,22 +120,24 @@ class ContentSynthesizer:
 
     async def synthesize(self, topic: str, query_result: QueryResult, *,
                          difficulty: str = "intermediate",
+                         level: str = "high_school",
                          cache_key: tuple | None = None) -> LessonContent:
         if cache_key is not None and cache_key in self._cache:
             return self._cache[cache_key]
-        content = await self._synthesize(topic, query_result, difficulty)
+        content = await self._synthesize(topic, query_result, difficulty, level)
         if cache_key is not None:
             self._cache[cache_key] = content
         return content
 
-    async def _synthesize(self, topic, query_result, difficulty) -> LessonContent:
+    async def _synthesize(self, topic, query_result, difficulty, level) -> LessonContent:
         source = (query_result.answer or "").strip()
         if not source:
             # Nothing grounded to synthesize from → empty lesson (safe).
             return LessonContent(topic=topic, script="", qa_pairs=[],
                                  sources=query_result.sources, difficulty=difficulty)
         llm = self._llm_getter()
-        prompt = SYNTHESIS_PROMPT.format(topic=topic, source=source)
+        prompt = SYNTHESIS_PROMPT.format(topic=topic, source=source,
+                                         audience=audience_for(level))
         raw = await llm(prompt)
         parsed = _parse(raw)
         if parsed is None:
@@ -104,6 +153,8 @@ class ContentSynthesizer:
                      distractors=list(q.get("distractors") or []))
               for q in (parsed.get("qa_pairs") or [])
               if q.get("question") and q.get("answer")]
+        sequence = [str(s).strip() for s in (parsed.get("sequence") or [])
+                    if str(s).strip()]
         return LessonContent(topic=topic, script=parsed.get("script") or source,
-                             qa_pairs=qa, sources=query_result.sources,
-                             difficulty=difficulty)
+                             qa_pairs=qa, sequence=sequence,
+                             sources=query_result.sources, difficulty=difficulty)

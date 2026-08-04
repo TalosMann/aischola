@@ -35,6 +35,7 @@ window.Games.bubble_shooter = function (container, data) {
   const PAL = ['#05d8f0', '#9d5cf5', '#10d4a4', '#f9c94e', '#fb7185', '#4ab0cc'];
 
   let qi = 0, score = 0, streak = 0, best = 0, raf = 0, bubbles = [], locked = false;
+  const missed = new Set();                            // answers the student fumbled
 
   const flash = (txt, cls) => {
     flashEl.textContent = txt; flashEl.className = 'bs-flash show ' + cls;
@@ -81,6 +82,7 @@ window.Games.bubble_shooter = function (container, data) {
       }, 640);
     } else {
       streak = 0; set('[data-streak]', 0);
+      missed.add(items[qi].answer);
       b.el.classList.add('shake', 'bad'); flash('Not quite', 'bad');
       setTimeout(() => b.el.classList.remove('shake', 'bad'), 480);
     }
@@ -88,6 +90,7 @@ window.Games.bubble_shooter = function (container, data) {
 
   function finish() {
     cancelAnimationFrame(raf);
+    U.report(container, { correct: score, total: items.length, missed: [...missed] });
     bubbles.forEach(b => b.el.remove()); bubbles = [];
     arena.querySelector('.bs-prompt').style.display = 'none';
     const pct = Math.round(score / items.length * 100);

@@ -8,26 +8,32 @@
     <aside class="map-side">
       <div class="map-side-title">Fundamental topics</div>
       <button id="overview-btn" class="overview-btn">✦ General overview test</button>
+      <button id="review-btn" class="overview-btn review-btn">↻ Review due</button>
       <ul id="topic-list" class="topic-list"><li class="muted">Loading…</li></ul>
       <div id="mastery-legend" class="mastery-legend"></div>
       <p class="map-side-hint">Scroll to zoom · drag to rotate · double-click to
-        pause / resume the spin · click a node or a topic to start learning it.</p>
+        pause / resume the spin · click a node or a topic to <b>select</b> it,
+        then press <b>▶ Learn</b>.</p>
     </aside>
   </div>
   <div class="map-search">
     <input id="topic" placeholder="Type any topic to learn it…">
-    <select id="mode">
-      <option value="">Auto (from my profile)</option>
+    <button id="session-btn">▶ Learn</button>
+    <select id="mode" title="Practice a single format instead of a full session">
+      <option value="">Single: auto</option>
       <option value="text_lesson">Text</option>
       <option value="audio_script">Audio script</option>
       <option value="bubble_shooter">Bubble shooter</option>
       <option value="match_word">Match the word</option>
       <option value="fill_blanks">Fill in the blanks</option>
+      <option value="sequence">Sequence / timeline</option>
+      <option value="explain_back">Teach the AI</option>
     </select>
-    <button id="go">Start</button>
+    <button id="go" class="single">Practice</button>
   </div>
 </div>
 
+<div id="session" style="display:none"></div>
 <div id="diagnostic" style="display:none"></div>
 <div id="flag"></div>
 <div id="lesson" class="card" style="display:none"></div>
@@ -38,13 +44,48 @@
 <script src="/static/js/games/bubble_shooter.js"></script>
 <script src="/static/js/games/match_word.js"></script>
 <script src="/static/js/games/fill_blanks.js"></script>
+<script src="/static/js/games/sequence.js"></script>
+<script src="/static/js/games/explain_back.js"></script>
+<script src="/static/js/games/spaced_review.js"></script>
 <script src="/static/js/lesson.js"></script>
 <script type="module">
   import { renderPoincare } from '/static/js/poincare.js';
   import { runDiagnostic } from '/static/js/diagnostic.js';
+  import { startSession } from '/static/js/session.js';
   const ball = document.getElementById('poincare');
+  const panel = document.getElementById('diagnostic');
+  const session = document.getElementById('session');
   renderPoincare(ball);
   document.getElementById('overview-btn').onclick = () =>
-    runDiagnostic(document.getElementById('diagnostic'), () => renderPoincare(ball));
+    runDiagnostic(panel, () => renderPoincare(ball));
+
+  // Adaptive learning sessions (Phase D-2). A ball/list click SELECTS a topic
+  // (fills the box + remembers its node id); ▶ Learn starts the session.
+  const topicInput = document.getElementById('topic');
+  window.selectTopic = (title, id) => {
+    topicInput.value = title; topicInput.dataset.topicId = id || ''; topicInput.focus();
+  };
+  topicInput.addEventListener('input', () => { topicInput.dataset.topicId = ''; });
+  document.getElementById('session-btn').onclick = () => {
+    const t = topicInput.value.trim();
+    if (!t) return;
+    startSession(session, { topic: t, topicId: topicInput.dataset.topicId || null,
+      onDone: () => { renderPoincare(ball); refreshDue(); } });
+  };
+
+  const reviewBtn = document.getElementById('review-btn');
+  async function refreshDue() {
+    try {
+      const n = (await (await fetch('/student/review/due')).json()).count || 0;
+      reviewBtn.textContent = '↻ Review due (' + n + ')';
+    } catch (e) { /* leave default label */ }
+  }
+  reviewBtn.onclick = async () => {
+    panel.style.display = 'block'; panel.className = 'card';
+    panel._reported = null; panel._onResult = () => renderPoincare(ball);
+    await window.Games.spaced_review(panel);
+    refreshDue();
+  };
+  refreshDue();
 </script>
 {% endblock %}

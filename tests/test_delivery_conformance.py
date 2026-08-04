@@ -40,7 +40,7 @@ def _content() -> LessonContent:
 
 def test_all_requested_modes_registered():
     for key in ("text_lesson", "audio_script", "bubble_shooter", "match_word",
-                "fill_blanks"):
+                "fill_blanks", "sequence", "explain_back"):
         assert key in REGISTRY
     assert list_modes() == MODES
 
@@ -123,12 +123,28 @@ def test_cloze_blanks_answer_in_place_when_present():
     assert it["answer"] == "mitochondria"
 
 
+def test_sequence_payload_carries_order():
+    c = dataclasses.replace(_content(), sequence=["step one", "step two", "step three"])
+    p = _render("sequence", c)
+    assert p.game == "sequence"
+    assert p.data["order"] == ["step one", "step two", "step three"]
+
+
+def test_explain_back_payload_hides_the_answer_key():
+    p = _render("explain_back", _content())
+    assert p.game == "explain_back"
+    assert p.data["topic"] == "Cell Biology"
+    # grading is server-side — no reference / answer must leak to the client
+    assert "reference" not in p.data and "answer" not in p.data
+
+
 def test_game_modes_tolerate_missing_qa_pairs():
-    """A degenerate lesson (no Q&A) still renders a valid (empty) game payload,
-    never raises — the pipeline must degrade gracefully."""
-    empty = dataclasses.replace(_content(), qa_pairs=[])
+    """A degenerate lesson (no Q&A / no sequence) still renders a valid (empty)
+    game payload, never raises — the pipeline must degrade gracefully."""
+    empty = dataclasses.replace(_content(), qa_pairs=[], sequence=[])
     for mode in ("bubble_shooter", "match_word", "fill_blanks"):
         p = _render(mode, empty)
         assert isinstance(p, GamePayload)
         key = "pairs" if mode == "match_word" else "items"
         assert p.data[key] == []
+    assert _render("sequence", empty).data["order"] == []

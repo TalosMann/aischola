@@ -161,6 +161,10 @@ class StudentProfile(Base):
                                                         nullable=False)
     modality_preference: Mapped[str] = mapped_column(String(64), default="",
                                                      nullable=False)
+    # Depth/vocabulary level for explanations (Phase D): kindergarten →
+    # elementary → middle_school → high_school (default) → college.
+    education_level: Mapped[str] = mapped_column(String(32), default="high_school",
+                                                 nullable=False)
     interaction_history: Mapped[dict] = mapped_column(JSONB, default=dict,
                                                       nullable=False)
 
@@ -289,3 +293,77 @@ class AttemptAnswer(Base):
     awarded: Mapped[float] = mapped_column(default=0.0, nullable=False)
     correct: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     feedback: Mapped[str] = mapped_column(Text, default="", nullable=False)
+
+
+# ─── Spaced-repetition review queue (Phase D-1) ──────────────────────────────
+class ReviewItem(Base):
+    """A Q&A the student got wrong, scheduled for spaced review (Leitner boxes).
+    A correct review promotes the box (longer interval); a miss resets to box 1.
+    `topic_id` matches the Poincaré structure node id (e.g. "t123")."""
+    __tablename__ = "review_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    topic_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+    distractors: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    cognitive: Mapped[str] = mapped_column(String(32), default="recall", nullable=False)
+    box: Mapped[int] = mapped_column(Integer, default=1, nullable=False)     # Leitner 1..5
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                             default=_utcnow, nullable=False)
+    misses: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    seen: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),
+                                                          nullable=True)
+
+
+# ─── Adaptive learning sessions (Phase D-2) ──────────────────────────────────
+SESSION_STATUSES = ("active", "completed", "abandoned")
+
+
+class LearningSession(Base):
+    """An interleaved learn→game→adapt session for one concept. Synthesized ONCE
+    (content held here); each step is materialized from it. `plan` is the ordered
+    list of step kinds; a focused re-explanation may be inserted on misses."""
+    __tablename__ = "learning_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    topic_text: Mapped[str] = mapped_column(String(255), nullable=False)
+    topic_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # structure node id
+    rag_strategy: Mapped[str] = mapped_column(String(64), nullable=False)
+    plan: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)   # ordered step kinds
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum(*SESSION_STATUSES, name="session_status", native_enum=False),
+        default="active", nullable=False)
+    content: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)  # LessonContent + source
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),
+                                                          nullable=True)
+
+
+class SessionStep(Base):
+    __tablename__ = "session_steps"
+    __test__ = False        # not a pytest class
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("learning_sessions.id", ondelete="CASCADE"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)   # explain | <game> | explain_focus
+    cognitive: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    content: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)   # what the frontend renders
+    result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)            # {correct,total,missed}
+    correct: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),
+                                                          nullable=True)

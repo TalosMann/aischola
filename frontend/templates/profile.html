@@ -12,6 +12,14 @@ accommodations always take priority, then learning style, then format preference
     <option value="converging">Converging</option>
     <option value="accommodating">Accommodating</option>
   </select>
+  <label>Explanation level (how detailed lessons are pitched)</label>
+  <select id="level">
+    <option value="kindergarten">Kindergarten</option>
+    <option value="elementary">Elementary</option>
+    <option value="middle_school">Middle school</option>
+    <option value="high_school">High school</option>
+    <option value="college">College</option>
+  </select>
   <label>Preferred format</label>
   <select id="modality">
     <option value="">—</option>
@@ -26,6 +34,14 @@ accommodations always take priority, then learning style, then format preference
   <input id="disabilities" placeholder="e.g. dyslexia, adhd">
   <p><button id="save">Save</button> <span id="out" class="muted"></span></p>
 </div>
+
+<div class="card">
+  <h2>Format fit</h2>
+  <p class="muted" id="fit-note">Learned from your sessions — how well each game
+    format works for you. Sessions stay randomized until there's enough data,
+    then lead with your best-fit formats.</p>
+  <ul id="fit-list"><li class="muted">No session data yet.</li></ul>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -33,12 +49,14 @@ accommodations always take priority, then learning style, then format preference
 async function load() {
   const p = await (await fetch('/profiles/me')).json();
   document.getElementById('kolb').value = p.kolb_position || '';
+  document.getElementById('level').value = p.education_level || 'high_school';
   document.getElementById('modality').value = p.modality_preference || '';
   document.getElementById('disabilities').value = (p.declared_disabilities||[]).join(', ');
 }
 document.getElementById('save').onclick = async () => {
   const body = {
     kolb_position: document.getElementById('kolb').value,
+    education_level: document.getElementById('level').value,
     modality_preference: document.getElementById('modality').value,
     declared_disabilities: document.getElementById('disabilities').value
       .split(',').map(s=>s.trim()).filter(Boolean)
@@ -47,6 +65,20 @@ document.getElementById('save').onclick = async () => {
     headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   document.getElementById('out').textContent = r.ok ? 'Saved.' : 'Error';
 };
-load();
+
+const FMT = {bubble_shooter:'Bubble shooter', match_word:'Match the word',
+  fill_blanks:'Fill in the blanks', sequence:'Put in order', explain_back:'Teach it back'};
+async function loadFit() {
+  let d; try { d = await (await fetch('/student/format-fit')).json(); } catch (e) { return; }
+  const ul = document.getElementById('fit-list');
+  if (!d.formats || !d.formats.length) return;
+  document.getElementById('fit-note').textContent = d.personalizing
+    ? 'Personalizing — sessions now lead with your best-fit formats (with some exploration).'
+    : `Still exploring — ${d.sessions} of 3 sessions done before personalizing kicks in.`;
+  ul.innerHTML = d.formats.map(f =>
+    `<li>${FMT[f.format]||f.format} — <b>${Math.round(f.score*100)}%</b> fit ` +
+    `<span class="muted">(${f.attempts}/${f.encounters} played)</span></li>`).join('');
+}
+load(); loadFit();
 </script>
 {% endblock %}
