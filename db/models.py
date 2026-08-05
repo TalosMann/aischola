@@ -99,6 +99,11 @@ class Corpus(Base):
     status: Mapped[str] = mapped_column(
         Enum(*CORPUS_STATUSES, name="corpus_status", native_enum=False),
         default="indexing", nullable=False)
+    # The RAG strategy this corpus is indexed with (Phase E). All of its uploads
+    # index into — and all queries/sessions on its topics read from — this
+    # strategy's store, so index and query always match.
+    rag_strategy: Mapped[str] = mapped_column(String(64), default="cograg_safe",
+                                              nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
                                                  default=_utcnow, nullable=False)
 
@@ -130,6 +135,30 @@ class CorpusTopic(Base):
     summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
                                                  default=_utcnow, nullable=False)
+
+
+class TopicContent(Base):
+    """Precomputed grounded lesson content per (topic, level, strategy) — the
+    warm cache (Phase D-4). Filled at topic-map build (background); sessions/games
+    serve from here instantly and fall back to live synthesis, which backfills
+    this table, on a miss. Rows cascade away when a topic is replaced on rebuild."""
+    __tablename__ = "topic_content"
+    __test__ = False
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    topic_id: Mapped[int] = mapped_column(
+        ForeignKey("corpus_topics.id", ondelete="CASCADE"), nullable=False)
+    level: Mapped[str] = mapped_column(String(32), nullable=False)     # education level
+    strategy: Mapped[str] = mapped_column(String(64), nullable=False)
+    script: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    qa_pairs: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    sequence: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    source: Mapped[str] = mapped_column(Text, default="", nullable=False)  # retrieved context
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("topic_id", "level", "strategy",
+                                       name="uq_topic_content"),)
 
 
 class CorpusSubmission(Base):

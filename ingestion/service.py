@@ -54,10 +54,14 @@ async def _run(app_state, corpus_id, source_ref, institution_id, category,
                 chunks=result.chunks, strategy=key)
         log.info("ingestion.ready", corpus_id=corpus_id, namespace=namespace,
                  documents=len(docs), chunks=result.chunks, strategy=key)
-        # Build the lesson structure (Poincaré ball feed). Non-fatal: a corpus
-        # is 'ready' and queryable even if structure generation fails.
+        # Build the lesson structure (Poincaré ball feed), then warm the per-topic
+        # content cache (D-4). Non-fatal: a corpus is 'ready' and queryable even
+        # if structure/precompute fails.
         try:
             await _build_structure(app_state, corpus_id, docs)
+            from lessons.content import precompute_corpus
+            await precompute_corpus(app_state, corpus_id, institution_id,
+                                    strategy_key=key)
         except Exception as e:
             log.warning("ingestion.structure_failed", corpus_id=corpus_id,
                         error=f"{type(e).__name__}: {e}")

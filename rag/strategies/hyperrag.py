@@ -1,0 +1,190 @@
+"""HyperRAGStrategy — ported from hyperscholar/rag/hyperrag_backend.py (§11
+"port directly"). Wraps the vendored iMoonLab/Hyper-RAG implementation at
+hyperrag/ (hypergraph RAG: entities + relations as hyperedges).
+
+Storage uses HyperRAG's native file backends (JsonKVStorage + NanoVectorDBStorage
++ HypergraphStorage) under a per-namespace working dir — the same approach as
+cograg_official; the vendored engine owns its own index files.
+
+Notes carried from the source / the cograg port:
+  - Upstream `hyper_query` assumes non-empty retrieval and raises on an
+    empty/unindexed namespace; we catch that and return a structural ok=False
+    (§12 — no substring-sniffing of refusal text at the Schola layer; the
+    fail-marker check below only mirrors the engine's own phrasing).
+  - The vendored hyperdb returns all_e / all_v as set-likes, not dicts — so we
+    iterate them directly rather than calling `.keys()` (the same latent bug the
+    cograg port hit; caught by the conformance suite).
+"""
+from __future__ import annotations
+
+import os
+from typing import Callable
+
+from core.types import (ConceptEdge, ConceptGraph, ConceptNode, Document,
+                        IndexResult, QueryResult, SourceRef, TenantNS)
+from rag.base import RAGStrategy
+
+
+def _vendored_fail_markers() -> list[str]:
+    from hyperrag.prompt import PROMPTS
+    return [PROMPTS["fail_response"],
+            "Sorry, I'm not able to provide an answer to that question."]
+
+
+class HyperRAGStrategy(RAGStrategy):
+    _name = "hyperrag"
+
+    def __init__(self, *, llm_func: Callable, embedder,
+                 working_dir: str = ".",
+                 query_mode: str = "hyper",
+                 fail_markers: list[str] | None = None,
+                 hyperrag_kwargs: dict | None = None):
+        self._llm = llm_func
+        self._embedder = embedder
+        self._working_dir = working_dir
+        self._query_mode = query_mode
+        self._fail_markers = fail_markers or _vendored_fail_markers()
+        self._kw = hyperrag_kwargs or {}
+        self._instances: dict[str, object] = {}
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def _rag(self, namespace: TenantNS):
+        if namespace not in self._instances:
+            from hyperrag import HyperRAG
+            from hyperrag.utils import EmbeddingFunc
+
+            _llm = self._llm
+
+            async def _llm_adapter(prompt: str, hashing_kv=None, **kw) -> str:
+                return await _llm(prompt)
+
+            workdir = os.path.join(self._working_dir, self._name, namespace)
+            os.makedirs(workdir, exist_ok=True)   # upstream opens its log before mkdir
+
+            self._instances[namespace] = HyperRAG(
+                working_dir=workdir,
+                llm_model_func=_llm_adapter,
+                embedding_func=EmbeddingFunc(
+                    embedding_dim=self._embedder.embedding_dim,
+                    max_token_size=self._embedder.max_token_size,
+                    func=self._embedder,
+                ),
+                # one concurrent embedding call so the local CPU/MPS encoder
+                # isn't flooded (NanoVectorDBStorage batches with gather).
+                embedding_func_max_async=1,
+                **self._kw,
+            )
+        return self._instances[namespace]
+
+    async def index(self, namespace: TenantNS, documents: list[Document]) -> IndexResult:
+        rag = self._rag(namespace)
+        await rag.ainsert([d.content for d in documents])
+        n_chunks = len(await rag.text_chunks.all_keys())
+        return IndexResult(namespace=namespace, documents=len(documents),
+                           chunks=n_chunks, backend=self.name)
+
+    async def query(self, namespace: TenantNS, text: str, top_k: int = 60) -> QueryResult:
+        from hyperrag import QueryParam
+        rag = self._rag(namespace)
+        try:
+            answer = await rag.aquery(text, QueryParam(mode=self._query_mode, top_k=top_k))
+        except (AttributeError, KeyError, TypeError, UnboundLocalError, IndexError) as e:
+            # Empty/unindexed namespace → graceful "no grounded answer" (§12).
+            return QueryResult(answer="", backend=self.name, namespace=namespace,
+                               mode=self._query_mode, ok=False,
+                               raw={"error": f"{type(e).__name__}: {e}"})
+        ok = bool(answer) and not any(m in answer for m in self._fail_markers)
+        return QueryResult(answer=answer or "", sources=await self._top_sources(rag, text),
+                           backend=self.name, namespace=namespace,
+                           mode=self._query_mode, ok=ok)
+
+    async def retrieve_context(self, namespace: TenantNS, text: str,
+                               top_k: int = 8) -> str:
+        """Top-k chunk text straight from the vector store — the fast path for
+        lesson/game synthesis (no hypergraph retrieval / LLM passes)."""
+        rag = self._rag(namespace)
+        try:
+            hits = await rag.chunks_vdb.query(text, top_k=top_k)
+            chunks = await rag.text_chunks.get_by_ids([h["id"] for h in hits])
+            parts = [((c or {}).get("content", "") or "").strip() for c in chunks]
+            return "\n\n".join(p for p in parts if p).strip()
+        except Exception:
+            return ""
+
+    async def _top_sources(self, rag, text: str, k: int = 5) -> list[SourceRef]:
+        try:
+            hits = await rag.chunks_vdb.query(text, top_k=k)
+            chunks = await rag.text_chunks.get_by_ids([h["id"] for h in hits])
+            return [
+                SourceRef(chunk_id=h["id"],
+                          doc_id=(c or {}).get("full_doc_id", ""),
+                          score=float(h.get("distance", 0.0)),
+                          excerpt=((c or {}).get("content", "") or "")[:240])
+                for h, c in zip(hits, chunks)
+            ]
+        except Exception:
+            return []
+
+    async def get_concept_graph(self, namespace: TenantNS, center: str,
+                                depth: int = 2) -> ConceptGraph:
+        rag = self._rag(namespace)
+        hg = rag.chunk_entity_relation_hypergraph
+
+        center_id = None
+        if await hg.has_vertex(center.upper()):
+            center_id = center.upper()
+        elif await hg.has_vertex(center):
+            center_id = center
+        else:
+            hits = await rag.entities_vdb.query(center, top_k=1)
+            if hits:
+                center_id = hits[0].get("entity_name", hits[0]["id"])
+        if center_id is None or not await hg.has_vertex(center_id):
+            return ConceptGraph(center=center)
+
+        nodes: dict[str, ConceptNode] = {}
+        edges: list[ConceptEdge] = []
+
+        async def add_node(v_id: str, level: int, is_center: bool = False):
+            if v_id in nodes:
+                return
+            data = await hg.get_vertex(v_id) or {}
+            summary = data.get("description") or data.get("additional_properties") or ""
+            nodes[v_id] = ConceptNode(
+                id=v_id, label=v_id.strip('"'),
+                summary=str(summary).split("<SEP>")[0][:280],
+                level=level, is_center=is_center)
+
+        await add_node(center_id, 0, True)
+        frontier = [center_id]
+        for d in range(1, depth + 1):
+            nxt = []
+            for v in frontier:
+                for nb in await hg.get_nbr_v_of_vertex(v):
+                    if nb not in nodes:
+                        await add_node(nb, d)
+                        nxt.append(nb)
+                    edges.append(ConceptEdge(source=v, target=nb))
+            frontier = nxt
+        seen, uniq = set(), []
+        for e in edges:
+            k = tuple(sorted((e.source, e.target)))
+            if k not in seen:
+                seen.add(k)
+                uniq.append(e)
+        return ConceptGraph(center=center_id, nodes=list(nodes.values()), edges=uniq)
+
+    async def delete_namespace(self, namespace: TenantNS) -> bool:
+        rag = self._rag(namespace)
+        hg = rag.chunk_entity_relation_hypergraph
+        # Vendored hyperdb returns all_e/all_v as set-likes, not dicts — iterate
+        # directly (a `.keys()` call here is the latent bug the cograg port hit).
+        for e in list(await hg.get_all_hyperedges()):
+            await hg.remove_hyperedge(e)
+        for v in list(await hg.get_all_vertices()):
+            await hg.remove_vertex(v)
+        self._instances.pop(namespace, None)
+        return True

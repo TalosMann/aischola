@@ -767,5 +767,66 @@ readout on the profile page (per-format % fit, and whether personalizing yet).
 interleaves level-pitched explanations with games (ordered to the student),
 focused re-explanation on misses, cognitive-gated mastery on the ball, missed
 items queued for spaced review, and format ordering that adapts as data grows.
-Next candidates: the hybrid precompute/warm-cache + explorative off-corpus threads
-(D-4), the provenance-labeled flexibility model, or Phase 9 hardening.
+
+## D-4 — Precomputed grounded content, warm cache (done 2026-08-05)
+Motivated by comparing to the old ScholaNova (no RAG, no local model, and it
+**served games from a SQLite cache** — LLM only on cache-miss → instant). We
+match that on the hot path but keep grounding: precompute grounded lesson content
+per topic and serve from a table; live synthesis is the fallback that backfills.
+**Exit — full suite 197 passed / 7 skipped**; `test_precompute.py` (precompute
+fills the cache; a session serves cached content without re-synthesizing; a miss
+synthesizes + backfills).
+
+**Built:**
+- `topic_content` table (Alembic `e1a4c7b9f0d3`) — one row per (topic_id, level,
+  strategy): script + qa_pairs + sequence + retrieved source. Cascades away when a
+  topic is replaced on rebuild.
+- `lessons/content.py` `get_content(...)` — the ONE place content is built: warm
+  cache read first (instant, no LLM/embedding) → else live (retrieve_context + one
+  synthesis call) → backfill the cache (only for a real, grounded topic node).
+  `precompute_corpus` warms every topic at one level (default high_school).
+- Precompute fires **in the background** after topic-map build
+  (`POST /teacher/corpuses/{id}/structure`) and after ingestion — non-fatal.
+- `start_session` now calls `get_content` instead of synthesizing inline, so a
+  session on a precomputed topic is DB-reads-only on the hot path.
+
+**Level nuance:** precompute warms the default (high_school) level; other levels
+(kindergarten…college) synthesize live on first use per student and backfill,
+warming lazily. **Run `alembic upgrade head` on any existing DB.**
+
+Next candidates: explorative off-corpus threads (D-5), the provenance-labeled
+flexibility model, or Phase 9 hardening.
+
+## Phase E — Per-corpus RAG strategy (+ HyperRAG ported) (done 2026-08-05)
+Teacher picks the RAG strategy per corpus; sessions query the SAME store the
+corpus was indexed into. **Exit — full suite 205 passed / 7 skipped**;
+`test_rag_conformance.py` now covers 4 strategies (hyperrag passed the plug-in
+contract on first run); `test_precompute.py::test_strategy_for_topic_routes_by_corpus`.
+
+**E-1 — HyperRAG ported.** Vendored `hyperrag/` (iMoonLab Hyper-RAG, ~4k lines,
+unmodified — `hyperrag/VENDORED.md`); deps already shared with cograg
+(`hyperdb`=hypergraph-db, nano-vectordb, tiktoken, tenacity…). Wrapper
+`rag/strategies/hyperrag.py` mirrors `cograg_official`: native file storage per
+namespace, injected LLM/embedder, `retrieve_context` fast path, empty-namespace
+query guard (→ structural ok=False), set-iteration in delete (the cograg-port
+bug). Registered in `rag/factory.py` (REGISTRY + STRATEGY_INFO); Dockerfile +
+pyproject updated (also added the missing `sessions*` package).
+
+**E-2/E-3 — per-corpus strategy, recorded + routed.**
+- `corpuses.rag_strategy` column (Alembic `f2b6d8c1a3e7`, default cograg_safe).
+- Chosen at **corpus creation** (not per-upload) so it's fixed and coherent:
+  `CreateCorpusRequest.rag_strategy`, validated; teacher UI dropdown populated
+  from `GET /rag/strategies` (registry-driven → hyperrag/any future strategy
+  appears automatically) + a RAG column in the corpus table. Uploads use
+  `corpus.rag_strategy` (removed the per-upload Form param).
+- `lessons/content.strategy_for_topic(db, topic_id)` maps a topic → its corpus →
+  strategy; `start_session` routes through it (`strategy_key or
+  strategy_for_topic or cfg default`), and precompute (build + ingestion) runs
+  under the corpus's strategy — so index store and query/cache store always match.
+
+**Deliberately NOT done (per the Part-2 discussion):** did not strip the
+application-layer grounding — it guards aischola's OWN downstream generation
+(synthesis/grading/chat), which the RAG never sees. The one remaining
+strategy-specific coupling (chat naturalize checks `mode=="safe"` + uses
+cograg_safe.grounding) is the thing to decouple next to make chat fully
+strategy-agnostic. **Run `alembic upgrade head` on any existing DB.**

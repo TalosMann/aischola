@@ -17,7 +17,7 @@ def test_registry_population_matches_phase():
     # All three plugin surfaces populated (RAG P2, pedagogy P6, delivery P7).
     # Per-surface "unknown key fails loudly" is covered in each conformance
     # suite; here we just assert the registries hold the expected plugins.
-    assert set(RAG_REGISTRY) == {"no_rag", "cograg_safe", "cograg_official"}
+    assert set(RAG_REGISTRY) == {"no_rag", "cograg_safe", "cograg_official", "hyperrag"}
     assert set(PEDAGOGY_REGISTRY) == {"kolb_disability_v1"}
     assert set(DELIVERY_REGISTRY) == {"text_lesson", "audio_script",
                                       "bubble_shooter", "match_word", "fill_blanks",

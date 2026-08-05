@@ -51,4 +51,5 @@ asyncio_default_test_loop_scope = "session"
 
 [tool.setuptools.packages.find]
 include = ["core*", "rag*", "delivery*", "pedagogy*", "ingestion*", "db*",
-           "api*", "cograg*", "lessons*", "chat*", "assessment*"]
+           "api*", "cograg*", "hyperrag*", "lessons*", "chat*", "assessment*",
+           "sessions*"]

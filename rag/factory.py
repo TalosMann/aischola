@@ -42,6 +42,13 @@ def _build_cograg_official(cfg: Config, *, llm_func=None, embedder=None) -> RAGS
                                   working_dir=cfg.working_dir)
 
 
+def _build_hyperrag(cfg: Config, *, llm_func=None, embedder=None) -> RAGStrategy:
+    from rag.strategies.hyperrag import HyperRAGStrategy
+    llm_func, embedder = _common(cfg, llm_func, embedder)
+    return HyperRAGStrategy(llm_func=llm_func, embedder=embedder,
+                            working_dir=cfg.working_dir)
+
+
 def _common(cfg: Config, llm_func, embedder):
     if embedder is None:
         from core.embedder import build_embedder
@@ -67,6 +74,7 @@ REGISTRY: dict[str, Callable[..., RAGStrategy]] = {
     "no_rag": _build_no_rag,
     "cograg_safe": _build_cograg_safe,
     "cograg_official": _build_cograg_official,
+    "hyperrag": _build_hyperrag,
 }
 
 STRATEGY_INFO: dict[str, StrategyInfo] = {
@@ -87,6 +95,12 @@ STRATEGY_INFO: dict[str, StrategyInfo] = {
                      "weaker models it may answer out-of-scope questions from "
                      "world knowledge — select for comparison, verify grounding "
                      "before production use.")),
+    "hyperrag": StrategyInfo(
+        key="hyperrag", display_name="HyperRAG", grounded=True,
+        description=("Hypergraph RAG (iMoonLab/Hyper-RAG): entities and relations "
+                     "stored as hyperedges for high-order retrieval. Like Cog-RAG "
+                     "(Official), its refusal is engine-phrasing-based — verify "
+                     "grounding before production use.")),
 }
 
 # Keep the two tables in lockstep — a strategy without picker metadata (or vice

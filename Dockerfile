@@ -6,6 +6,8 @@ COPY pyproject.toml ./
 COPY core ./core
 COPY rag ./rag
 COPY cograg ./cograg
+COPY hyperrag ./hyperrag
+COPY sessions ./sessions
 COPY delivery ./delivery
 COPY pedagogy ./pedagogy
 COPY ingestion ./ingestion

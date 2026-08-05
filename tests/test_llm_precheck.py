@@ -66,13 +66,14 @@ def test_no_rag_upload_not_blocked_by_llm_check(client, teacher_ctx, tmp_path,
     for k in ("DEEPSEEK_API_KEY", "SILICONFLOW_API_KEY", "ZHIPU_API_KEY"):
         monkeypatch.delenv(k, raising=False)
     tok = teacher_ctx["token"]
-    corpus_id = client.post("/teacher/corpuses", json={"name": "No-RAG corpus"},
+    # The strategy is fixed at corpus creation now (Phase E).
+    corpus_id = client.post("/teacher/corpuses",
+                            json={"name": "No-RAG corpus", "rag_strategy": "no_rag"},
                             headers=_auth(tok)).json()["id"]
     doc = tmp_path / "n.txt"
     doc.write_text("material", encoding="utf-8")
     with doc.open("rb") as fh:
         r = client.post(f"/teacher/corpuses/{corpus_id}/documents",
-                        data={"strategy": "no_rag"},
                         files={"file": ("n.txt", fh, "text/plain")},
                         headers=_auth(tok))
     assert r.status_code == 202          # accepted; no_rag needs no LLM to index

@@ -22,6 +22,7 @@ from core.logging import get_logger
 from db.models import Corpus, CorpusDocument, User
 from ingestion.loader import SUPPORTED, load_corpus
 from ingestion.service import run_ingestion
+from lessons.content import precompute_corpus
 from lessons.structure import generate_topics, persist_topics
 from rag.factory import REGISTRY, is_grounded
 
@@ -31,6 +32,7 @@ log = get_logger("schola.teacher")
 
 class CreateCorpusRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    rag_strategy: str | None = None       # None → the config default
 
 
 class CorpusResponse(BaseModel):
@@ -38,6 +40,7 @@ class CorpusResponse(BaseModel):
     name: str
     status: str
     document_count: int
+    rag_strategy: str
 
 
 class UploadResponse(BaseModel):
@@ -59,17 +62,27 @@ def _doc_count(db: Session, corpus_id: int) -> int:
                      .where(CorpusDocument.corpus_id == corpus_id)) or 0
 
 
+def _corpus_resp(db: Session, c: Corpus) -> CorpusResponse:
+    return CorpusResponse(id=c.id, name=c.name, status=c.status,
+                          document_count=_doc_count(db, c.id),
+                          rag_strategy=c.rag_strategy)
+
+
 @router.post("/corpuses", response_model=CorpusResponse, status_code=201)
 def create_corpus(body: CreateCorpusRequest, db: Session = Depends(get_db),
+                  cfg: Config = Depends(get_config),
                   user: User = Depends(require_role("teacher", "institution_admin"))):
+    key = body.rag_strategy or cfg.rag.strategy
+    if key not in REGISTRY:
+        raise HTTPException(status_code=400, detail=f"Unknown strategy '{key}'. "
+                            f"Choose one of: {', '.join(REGISTRY)}")
     corpus = Corpus(institution_id=user.institution_id, name=body.name,
-                    status="ready")   # empty but queryable (declines everything)
+                    status="ready", rag_strategy=key)   # empty but queryable
     db.add(corpus)
     db.flush()
-    log.info("teacher.corpus_created", corpus_id=corpus.id,
+    log.info("teacher.corpus_created", corpus_id=corpus.id, strategy=key,
              institution_id=user.institution_id, by=user.id)
-    return CorpusResponse(id=corpus.id, name=corpus.name, status=corpus.status,
-                          document_count=0)
+    return _corpus_resp(db, corpus)
 
 
 @router.get("/corpuses", response_model=list[CorpusResponse])
@@ -78,16 +91,13 @@ def list_corpuses(db: Session = Depends(get_db),
     rows = db.scalars(select(Corpus)
                       .where(Corpus.institution_id == user.institution_id)
                       .order_by(Corpus.created_at)).all()
-    return [CorpusResponse(id=c.id, name=c.name, status=c.status,
-                           document_count=_doc_count(db, c.id)) for c in rows]
+    return [_corpus_resp(db, c) for c in rows]
 
 
 @router.get("/corpuses/{corpus_id}", response_model=CorpusResponse)
 def get_corpus(corpus_id: int, db: Session = Depends(get_db),
                user: User = Depends(require_role("teacher", "institution_admin"))):
-    corpus = _own_corpus(db, corpus_id, user)
-    return CorpusResponse(id=corpus.id, name=corpus.name, status=corpus.status,
-                          document_count=_doc_count(db, corpus_id))
+    return _corpus_resp(db, _own_corpus(db, corpus_id, user))
 
 
 @router.post("/corpuses/{corpus_id}/documents", response_model=UploadResponse,
@@ -95,7 +105,6 @@ def get_corpus(corpus_id: int, db: Session = Depends(get_db),
 async def upload_document(
     corpus_id: int, request: Request, background: BackgroundTasks,
     file: UploadFile = File(...), category: str = Form("general"),
-    strategy: str | None = Form(None),
     db: Session = Depends(get_db), cfg: Config = Depends(get_config),
     user: User = Depends(require_role("teacher", "institution_admin")),
 ):
@@ -106,7 +115,9 @@ async def upload_document(
         raise HTTPException(status_code=415,
                             detail=f"Unsupported file type '{ext}'. "
                                    f"Supported: {', '.join(sorted(SUPPORTED))}")
-    key = strategy or cfg.rag.strategy
+    # The corpus's strategy is chosen at creation and fixed — so index and query
+    # always hit the same store (Phase E).
+    key = corpus.rag_strategy
     if key not in REGISTRY:
         raise HTTPException(status_code=400, detail=f"Unknown strategy '{key}'")
 
@@ -149,13 +160,15 @@ class StructureBuildResponse(BaseModel):
 
 
 @router.post("/corpuses/{corpus_id}/structure", response_model=StructureBuildResponse)
-async def build_structure(corpus_id: int, request: Request,
+async def build_structure(corpus_id: int, request: Request, background: BackgroundTasks,
                           db: Session = Depends(get_db), cfg: Config = Depends(get_config),
                           user: User = Depends(require_role("teacher", "institution_admin"))):
     """(Re)build the lesson structure (Poincaré topic map) for an existing
     corpus from its uploaded files — no re-index needed. Handy for corpuses
-    uploaded before structure generation existed, or to regenerate."""
-    _own_corpus(db, corpus_id, user)
+    uploaded before structure generation existed, or to regenerate. After the
+    topics are saved, warms the per-topic content cache in the background (D-4)
+    so sessions/games load instantly."""
+    corpus = _own_corpus(db, corpus_id, user)
     if not request.app.state.provider.llm_available():
         raise HTTPException(status_code=503,
                             detail="No language-model provider is configured; "
@@ -171,5 +184,8 @@ async def build_structure(corpus_id: int, request: Request,
                             detail="No readable content in the corpus's files.")
     topics = await generate_topics(request.app.state.provider.llm(), docs)
     n = persist_topics(db, corpus_id, topics)
+    db.commit()          # commit so the background precompute sees the topics
+    background.add_task(precompute_corpus, request.app.state, corpus_id,
+                        user.institution_id, strategy_key=corpus.rag_strategy)
     log.info("teacher.structure_built", corpus_id=corpus_id, nodes=n, by=user.id)
     return StructureBuildResponse(corpus_id=corpus_id, topics=n)

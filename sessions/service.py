@@ -19,11 +19,11 @@ from assessment.mastery import apply_results
 from assessment.review import enqueue_miss
 from core.config import Config
 from core.logging import get_logger
-from core.types import LessonContent, QAPair, QueryResult, inst_ns
+from core.types import LessonContent, QAPair
 from db.models import LearningSession, SessionStep, StudentProfile
 from delivery.factory import build_delivery_mode
-from lessons.service import DISCLAIMER, LESSON_CONTEXT_K
-from lessons.synthesis import query_hash, synthesize_focus
+from lessons.content import get_content, strategy_for_topic
+from lessons.synthesis import synthesize_focus
 from sessions.personalize import personalized_order
 from sessions.planner import EXPLAIN_KINDS, GAME_KINDS, KIND_COGNITIVE, build_plan
 
@@ -93,33 +93,23 @@ async def _materialize(app_state, cfg: Config, db: Session, session: LearningSes
 async def start_session(app_state, cfg: Config, db: Session, *, user,
                         topic_text: str, topic_id: str | None = None,
                         strategy_key: str | None = None) -> tuple[LearningSession, SessionStep]:
-    key = strategy_key or cfg.rag.strategy
-    provider = app_state.provider
-    namespace = inst_ns(user.institution_id)
-
-    context = await provider.get(key).retrieve_context(namespace, topic_text,
-                                                       top_k=LESSON_CONTEXT_K)
-    if context:
-        src = QueryResult(answer=context, ok=True, namespace=namespace, mode="context")
-        out_of_scope, disclaimer = False, None
-    else:
-        src = await provider.get("no_rag").query(namespace, topic_text)
-        context, out_of_scope, disclaimer = src.answer, True, DISCLAIMER
-
+    # Route through the strategy this topic's corpus was indexed with (Phase E),
+    # so the query store matches the index store; fall back to the config default.
+    key = strategy_key or strategy_for_topic(db, topic_id) or cfg.rag.strategy
     prof = db.get(StudentProfile, user.id)
     level = (prof.education_level if prof else "high_school") or "high_school"
-    lc = await app_state.synthesizer.synthesize(
-        topic_text, src, level=level,
-        cache_key=(query_hash(topic_text), key, level))
-    content = {"topic": topic_text, "script": lc.script,
-               "qa_pairs": [dataclasses.asdict(q) for q in lc.qa_pairs],
-               "sequence": list(lc.sequence), "source": context,
-               "out_of_scope": out_of_scope, "disclaimer": disclaimer}
+
+    # D-4: warm cache first (instant DB read); else synthesize live + backfill.
+    content = await get_content(app_state, cfg, db, topic_text=topic_text,
+                                topic_id=topic_id, level=level, strategy_key=key,
+                                institution_id=user.institution_id)
+    content = dict(content)          # own copy — we add per-session 'segments'
     # D-3: order the games best-fit-first for this student (random until enough data).
     plan = build_plan(content,
                       order_games=lambda gs: personalized_order(db, user.id, gs))
     # One explanation segment per teaching beat (each 'explain' in the plan).
-    content["segments"] = _split_script(lc.script, plan.count("explain") or 1)
+    content["segments"] = _split_script(content.get("script", ""),
+                                        plan.count("explain") or 1)
 
     session = LearningSession(student_id=user.id, topic_text=topic_text,
                               topic_id=topic_id, rag_strategy=key, plan=plan,
@@ -128,7 +118,8 @@ async def start_session(app_state, cfg: Config, db: Session, *, user,
     db.flush()
     step = await _materialize(app_state, cfg, db, session, 0, plan[0])
     log.info("session.started", user_id=user.id, session_id=session.id,
-             topic=topic_text, plan=plan, out_of_scope=out_of_scope)
+             topic=topic_text, plan=plan, cached=content.get("cached"),
+             out_of_scope=content.get("out_of_scope"))
     return session, step
 
 
