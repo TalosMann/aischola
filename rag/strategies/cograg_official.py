@@ -57,15 +57,16 @@ class CogRAGOfficialStrategy(RAGStrategy):
             from cograg import CogRAG
             from cograg.utils import EmbeddingFunc
 
-            # Wrap our LLM so it silently accepts the hashing_kv kwarg that
-            # CogRAG's __post_init__ bakes in via functools.partial.
-            _llm = self._llm
-
-            async def _llm_adapter(prompt: str, hashing_kv=None, **kw) -> str:
-                return await _llm(prompt)
+            from rag.strategies._llm_cache import caching_llm_adapter
 
             workdir = os.path.join(self._working_dir, self._name, namespace)
             os.makedirs(workdir, exist_ok=True)
+
+            # Persistent, incremental LLM cache: crash-durable + resumable
+            # re-index (Phase E hardening). Also forwards system_prompt/history,
+            # which the old adapter dropped.
+            _llm_adapter = caching_llm_adapter(
+                self._llm, os.path.join(workdir, "wrapper_llm_cache.jsonl"))
 
             self._instances[namespace] = CogRAG(
                 working_dir=workdir,

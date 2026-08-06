@@ -824,6 +824,27 @@ pyproject updated (also added the missing `sessions*` package).
   strategy_for_topic or cfg default`), and precompute (build + ingestion) runs
   under the corpus's strategy — so index store and query/cache store always match.
 
+### E hardening — indexing resilience (done 2026-08-06)
+A HyperRAG index ran ~2h then died at 68% on a single Zhipu content-filter 400
+(code 1301); `asyncio.gather` failed fast and the engine wrote an empty
+hypergraph → all work lost. Also found the LLM adapters **dropped `hashing_kv`
+and history**, so no response caching ever happened. Fixes:
+- `core/llm.py`: `_is_content_filter` — a provider safety-filter rejection
+  degrades to an empty completion (that chunk contributes nothing) instead of
+  raising, so one flagged chunk never aborts a multi-hour index. Tested.
+- `rag/strategies/_llm_cache.py`: `PersistentLLMCache` + `caching_llm_adapter` —
+  an append-only JSONL cache flushed PER response (crash-durable) that also
+  forwards system_prompt/history (fixes the dropped-context bug) and keys on the
+  full context. Wired into hyperrag + cograg_official (so cograg_safe inherits).
+  A re-index replays deterministic extraction prompts → every cached prompt
+  returns instantly → **resumes from where it stopped**; each crash keeps
+  progress (cache grows) until it completes.
+- `POST /teacher/corpuses/{id}/reindex` + a **Re-index** button — resume over the
+  already-uploaded files without re-uploading.
+- Cache lives at `schola_runtime/<strategy>/<ns>/wrapper_llm_cache.jsonl`
+  (gitignored). **Practical note:** Zhipu's 1301 filter is glm-specific — set
+  `DEEPSEEK_API_KEY` to switch providers and avoid it entirely.
+
 **Deliberately NOT done (per the Part-2 discussion):** did not strip the
 application-layer grounding — it guards aischola's OWN downstream generation
 (synthesis/grading/chat), which the RAG never sees. The one remaining

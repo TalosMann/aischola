@@ -56,17 +56,19 @@ class HyperRAGStrategy(RAGStrategy):
             from hyperrag import HyperRAG
             from hyperrag.utils import EmbeddingFunc
 
-            _llm = self._llm
-
-            async def _llm_adapter(prompt: str, hashing_kv=None, **kw) -> str:
-                return await _llm(prompt)
+            from rag.strategies._llm_cache import caching_llm_adapter
 
             workdir = os.path.join(self._working_dir, self._name, namespace)
             os.makedirs(workdir, exist_ok=True)   # upstream opens its log before mkdir
 
+            # Persistent, incremental LLM cache so a crash keeps progress and a
+            # re-index resumes (Phase E hardening).
+            llm_adapter = caching_llm_adapter(
+                self._llm, os.path.join(workdir, "wrapper_llm_cache.jsonl"))
+
             self._instances[namespace] = HyperRAG(
                 working_dir=workdir,
-                llm_model_func=_llm_adapter,
+                llm_model_func=llm_adapter,
                 embedding_func=EmbeddingFunc(
                     embedding_dim=self._embedder.embedding_dim,
                     max_token_size=self._embedder.max_token_size,

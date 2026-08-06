@@ -7,7 +7,26 @@ from __future__ import annotations
 import pytest
 
 from core.config import LLMConfig, LLMProviderConfig
-from core.llm import available_provider, llm_available
+from core.llm import _is_content_filter, available_provider, llm_available
+
+
+def _bad_request(body):
+    import httpx
+    import openai
+    resp = httpx.Response(400, request=httpx.Request("POST", "http://x/v1"))
+    return openai.BadRequestError("bad request", response=resp, body=body)
+
+
+def test_content_filter_detection():
+    # Zhipu glm content filter (code 1301) → treated as content-filtered.
+    assert _is_content_filter(_bad_request(
+        {"contentFilter": [{"level": 1, "role": "assistant"}],
+         "error": {"code": "1301", "message": "sensitive"}})) is True
+    assert _is_content_filter(_bad_request({"error": {"code": "1301"}})) is True
+    # A genuine bad request (not content) must still surface.
+    assert _is_content_filter(_bad_request({"error": {"code": "invalid_request"}})) is False
+    # Non-400 errors are never content-filter.
+    assert _is_content_filter(ValueError("nope")) is False
 
 
 def _cfg():

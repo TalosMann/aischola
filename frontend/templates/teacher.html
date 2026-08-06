@@ -25,6 +25,9 @@
         <input type="file" class="up-file"
                accept=".pdf,.docx,.pptx,.txt,.md,.html,.htm,.csv,.json,.jsonl">
         <button class="ghost up-btn" data-corpus="{{ c.id }}">Upload</button>
+        <button class="ghost reindex-btn" data-corpus="{{ c.id }}"
+                title="Re-run indexing over already-uploaded files (resumes from where it stopped)">
+          Re-index</button>
         <button class="ghost map-btn" data-corpus="{{ c.id }}"
                 title="Build the topic map (Poincaré ball) from this corpus">
           Build topic map</button>
@@ -131,6 +134,21 @@ document.querySelectorAll('.up-btn').forEach(btn => btn.onclick = async () => {
     tr.querySelector('.doc-count').textContent = c.document_count;
     if (c.status !== 'indexing') { clearInterval(poll); btn.disabled=false; btn.textContent='Upload'; }
   }, 1500);
+});
+
+document.querySelectorAll('.reindex-btn').forEach(btn => btn.onclick = async () => {
+  const tr = btn.closest('tr'); const cell = tr.querySelector('.pill');
+  btn.disabled = true; btn.textContent = 'Re-indexing…';
+  try {
+    await fetch('/teacher/corpuses/' + btn.dataset.corpus + '/reindex', {method:'POST'})
+      .then(r => { if (!r.ok) return r.json().then(d => { throw new Error(d.detail || r.status); }); });
+    const poll = setInterval(async () => {
+      const c = await api('/teacher/corpuses/' + btn.dataset.corpus);
+      cell.className = 'pill ' + c.status; cell.textContent = c.status;
+      tr.querySelector('.doc-count').textContent = c.document_count;
+      if (c.status !== 'indexing') { clearInterval(poll); btn.disabled = false; btn.textContent = 'Re-index'; }
+    }, 3000);
+  } catch (e) { alert('Re-index: ' + e.message); btn.disabled = false; btn.textContent = 'Re-index'; }
 });
 
 document.querySelectorAll('.map-btn').forEach(btn => btn.onclick = async () => {

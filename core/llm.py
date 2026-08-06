@@ -28,6 +28,23 @@ def _args_hash(*args) -> str:
     return hashlib.md5(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _is_content_filter(e) -> bool:
+    """A provider safety filter rejected the prompt/response (e.g. Zhipu glm
+    code 1301). Distinct from a malformed request — it's content-dependent and
+    non-retryable, so callers degrade (empty result) rather than crash."""
+    import openai
+    if not isinstance(e, openai.BadRequestError):
+        return False
+    body = getattr(e, "body", None)
+    if isinstance(body, dict):
+        if "contentFilter" in body:
+            return True
+        if str((body.get("error") or {}).get("code", "")) == "1301":
+            return True
+    s = str(e)
+    return "contentFilter" in s or "content_filter" in s or "1301" in s
+
+
 async def _create_with_retry(client, max_attempts: int = 30, base_delay: float = 2.0,
                              max_delay: float = 60.0, **kwargs):
     """Retry the chat completion on connectivity blips / rate limits / 5xx.
@@ -72,8 +89,19 @@ def _make_provider_complete(provider):
             cached = await hashing_kv.get_by_id(h)
             if cached is not None:
                 return cached["return"]
-        resp = await _create_with_retry(client, model=model, messages=messages, **kwargs)
-        text = resp.choices[0].message.content
+        try:
+            resp = await _create_with_retry(client, model=model, messages=messages, **kwargs)
+            text = resp.choices[0].message.content
+        except Exception as e:
+            # A content-filter rejection must NOT abort a multi-hour index — one
+            # flagged chunk contributes nothing, the rest still index. Degrade to
+            # an empty completion (cached, so a re-run doesn't re-hit the filter).
+            if not _is_content_filter(e):
+                raise
+            log.warning("llm.content_filtered", model=model,
+                        preview=(prompt or "")[:160])
+            text = ""
+        text = text or ""
         if hashing_kv is not None:
             await hashing_kv.upsert({h: {"return": text, "model": model}})
         return text

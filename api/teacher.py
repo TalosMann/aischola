@@ -154,6 +154,35 @@ async def upload_document(
                           source_ref=str(dest))
 
 
+@router.post("/corpuses/{corpus_id}/reindex", response_model=UploadResponse,
+             status_code=202)
+async def reindex_corpus(
+    corpus_id: int, request: Request, background: BackgroundTasks,
+    db: Session = Depends(get_db), cfg: Config = Depends(get_config),
+    user: User = Depends(require_role("teacher", "institution_admin")),
+):
+    """Re-run indexing over the corpus's already-uploaded files (no re-upload).
+    Resumes cheaply — the persistent LLM cache means every extraction call from
+    a previous run returns instantly, so it continues from where it stopped."""
+    corpus = _own_corpus(db, corpus_id, user)
+    key = corpus.rag_strategy
+    if is_grounded(key) and not request.app.state.provider.llm_available():
+        raise HTTPException(status_code=503,
+                            detail="No language-model provider is configured; "
+                                   "set an API key and restart, then re-index.")
+    uploads = Path(cfg.working_dir) / "uploads" / f"corpus_{corpus_id}"
+    if not uploads.exists() or not any(uploads.iterdir()):
+        raise HTTPException(status_code=422,
+                            detail="No uploaded files on disk to re-index.")
+    corpus.status = "indexing"
+    db.commit()
+    background.add_task(run_ingestion, request.app.state, corpus_id,
+                        str(uploads), user.institution_id, "general", key)
+    log.info("teacher.reindex", corpus_id=corpus_id, strategy=key, by=user.id)
+    return UploadResponse(corpus_id=corpus_id, status="indexing",
+                          source_ref=str(uploads))
+
+
 class StructureBuildResponse(BaseModel):
     corpus_id: int
     topics: int
