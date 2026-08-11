@@ -42,29 +42,50 @@ async def _run(app_state, corpus_id, source_ref, institution_id, category,
 
     # Parse + index OUTSIDE the DB transaction (slow, network); the DB session
     # is opened only to flip status and record documents.
+    from rag.factory import is_graph
     try:
         docs = load_corpus(source_ref, category=category)
         if not docs:
             _fail(sessionmaker, corpus_id,
                   reason="no extractable text (empty or scanned file?)")
             return
-        strategy = provider.get(key)
-        result = await strategy.index(namespace, docs)
+
+        # ── Phase 1 (fast): a plain vector index → corpus usable in minutes ──
+        # (no_rag is ungrounded, nothing to index.)
+        chunks = 0
+        if key != "no_rag":
+            chunks = (await provider.get("vector").index(namespace, docs)).chunks
         _finish(sessionmaker, corpus_id, source_ref, docs=len(docs),
-                chunks=result.chunks, strategy=key)
+                chunks=chunks, strategy=key)
         log.info("ingestion.ready", corpus_id=corpus_id, namespace=namespace,
-                 documents=len(docs), chunks=result.chunks, strategy=key)
-        # Build the lesson structure (Poincaré ball feed), then warm the per-topic
-        # content cache (D-4). Non-fatal: a corpus is 'ready' and queryable even
-        # if structure/precompute fails.
+                 documents=len(docs), chunks=chunks, strategy=key)
+
+        # Topic map + warm cache off the vector tier (retrieval is vector). Non-
+        # fatal: the corpus is 'ready' and usable even if these fail.
         try:
             await _build_structure(app_state, corpus_id, docs)
             from lessons.content import precompute_corpus
             await precompute_corpus(app_state, corpus_id, institution_id,
-                                    strategy_key=key)
+                                    strategy_key="vector")
         except Exception as e:
             log.warning("ingestion.structure_failed", corpus_id=corpus_id,
                         error=f"{type(e).__name__}: {e}")
+
+        # ── Phase 2 (slow, background): build the graph if a graph strategy ──
+        # Runs in this same task AFTER the corpus is already 'ready', so the graph
+        # builds while students use the vector tier. Crash-durable + resumable
+        # (persistent LLM cache); a content-filtered chunk no longer aborts it.
+        if is_graph(key):
+            _set_graph_status(sessionmaker, corpus_id, "building")
+            try:
+                gres = await provider.get(key).index(namespace, docs)
+                _set_graph_status(sessionmaker, corpus_id, "ready")
+                log.info("ingestion.graph_ready", corpus_id=corpus_id,
+                         strategy=key, chunks=gres.chunks)
+            except Exception as e:
+                _set_graph_status(sessionmaker, corpus_id, "failed")
+                log.warning("ingestion.graph_failed", corpus_id=corpus_id,
+                            error=f"{type(e).__name__}: {e}")
     except Exception as e:
         log.exception("ingestion.failed", corpus_id=corpus_id,
                       error=f"{type(e).__name__}: {e}")
@@ -79,6 +100,15 @@ def _finish(sessionmaker, corpus_id, source_ref, *, docs, chunks, strategy):
         corpus.status = "ready"
         db.add(CorpusDocument(corpus_id=corpus_id, source_ref=source_ref,
                               ingested_at=datetime.now(timezone.utc)))
+        db.commit()
+
+
+def _set_graph_status(sessionmaker, corpus_id, status: str) -> None:
+    with sessionmaker() as db:
+        corpus = db.get(Corpus, corpus_id)
+        if corpus is None:
+            return
+        corpus.graph_status = status
         db.commit()
 
 

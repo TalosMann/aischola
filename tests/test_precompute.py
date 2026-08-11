@@ -50,7 +50,7 @@ def warm_env(client, student_ctx):
     base = NoRAGStrategy(llm_func=FakeLLM(default="[base] answer."))
     synth = FakeLLM(default=SYNTHESIS_JSON)
     client.app.state.provider = FakeProvider(
-        by_key={"cograg_safe": grounded, "no_rag": base}, llm=synth)
+        by_key={"vector": grounded, "cograg_safe": grounded, "no_rag": base}, llm=synth)
     client.app.state.synthesizer = ContentSynthesizer(lambda: synth)
     yield {"grounded": grounded}
     client.app.state.provider, client.app.state.synthesizer = orig_p, orig_s
@@ -61,7 +61,7 @@ def test_precompute_fills_cache(client, student_ctx, warm_env):
     cid, tid = _ready_corpus(client, inst, [
         {"title": "Cell Structure", "summary": "", "children": []}])
 
-    n = asyncio.run(precompute_corpus(client.app.state, cid, inst))
+    n = asyncio.run(precompute_corpus(client.app.state, cid, inst, strategy_key="vector"))
     assert n == 1
     with client.app.state.sessionmaker() as db:
         tc = db.query(TopicContent).filter_by(topic_id=tid, level="high_school").one()
@@ -73,7 +73,7 @@ def test_session_serves_from_cache_without_resynthesizing(client, student_ctx, w
     inst = student_ctx["institution_id"]
     cid, tid = _ready_corpus(client, inst, [
         {"title": "Cell Structure", "summary": "", "children": []}])
-    asyncio.run(precompute_corpus(client.app.state, cid, inst))   # warm with SYNTHESIS_JSON
+    asyncio.run(precompute_corpus(client.app.state, cid, inst, strategy_key="vector"))   # warm with SYNTHESIS_JSON
 
     # Now make live synthesis return DIFFERENT content. A cache hit must ignore it.
     client.app.state.synthesizer = ContentSynthesizer(lambda: FakeLLM(default=OTHER_JSON))

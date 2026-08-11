@@ -99,10 +99,13 @@ class Corpus(Base):
     status: Mapped[str] = mapped_column(
         Enum(*CORPUS_STATUSES, name="corpus_status", native_enum=False),
         default="indexing", nullable=False)
-    # The RAG strategy this corpus is indexed with (Phase E). All of its uploads
-    # index into — and all queries/sessions on its topics read from — this
-    # strategy's store, so index and query always match.
+    # The RAG strategy this corpus is indexed with (Phase E). Two-phase (Phase F):
+    # a fast `vector` index is always built first (usable immediately); if this is
+    # a graph strategy it ALSO builds in the background — `graph_status` tracks it.
     rag_strategy: Mapped[str] = mapped_column(String(64), default="cograg_safe",
+                                              nullable=False)
+    # none (vector-only) | building | ready | failed  — the background graph build.
+    graph_status: Mapped[str] = mapped_column(String(16), default="none",
                                               nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
                                                  default=_utcnow, nullable=False)

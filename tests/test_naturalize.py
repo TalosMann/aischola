@@ -56,14 +56,17 @@ def chat_env(client, student_ctx):
         "Conversational answer": "Dr. Ilsa Varn founded the Meridian Conservatory.",
     }, default="…")
     client.app.state.provider = FakeProvider(
-        by_key={"cograg_safe": grounded, "no_rag": base}, llm=util)
+        by_key={"vector": grounded, "cograg_safe": grounded, "no_rag": base}, llm=util)
     yield
     client.app.state.provider = orig
 
 
 def test_chat_naturalizes_grounded_answer(client, student_ctx, chat_env):
+    # naturalize is cograg_safe-specific (mode "safe"); pin the conversation to it
+    # (chat now defaults to the fast vector tier — Phase F).
     r = client.post("/student/chat",
-                    json={"text": "Who founded the Meridian Conservatory?"},
+                    json={"text": "Who founded the Meridian Conservatory?",
+                          "strategy": "cograg_safe"},
                     headers=_auth(student_ctx["token"]))
     b = r.json()
     assert b["source"] == "institutional" and b["out_of_scope"] is False

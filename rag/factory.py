@@ -131,6 +131,16 @@ def is_grounded(key: str) -> bool:
     return STRATEGY_INFO[key].grounded
 
 
+# Grounded strategies that build an LLM-extracted graph (the slow, background
+# tier). `vector` is grounded but graph-free (the fast tier); `no_rag` is
+# ungrounded. Used by two-phase ingestion (Phase F).
+GRAPH_STRATEGIES = frozenset({"cograg_safe", "cograg_official", "hyperrag"})
+
+
+def is_graph(key: str) -> bool:
+    return key in GRAPH_STRATEGIES
+
+
 # ── construction ──────────────────────────────────────────────────────────────
 
 def build_rag_strategy(cfg: Config, *, llm_func=None, embedder=None) -> RAGStrategy:

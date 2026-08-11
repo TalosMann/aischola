@@ -19,7 +19,8 @@
     <tr data-corpus="{{ c.id }}">
       <td>{{ c.name }}</td>
       <td><span class="pill {{ c.status }}">{{ c.status }}</span></td>
-      <td><span class="pill">{{ c.rag_strategy }}</span></td>
+      <td><span class="pill">{{ c.rag_strategy }}</span>{% if c.graph_status and c.graph_status != 'none' %}
+        <span class="pill {{ c.graph_status }}" title="background graph build">graph: {{ c.graph_status }}</span>{% endif %}</td>
       <td class="doc-count">—</td>
       <td>
         <input type="file" class="up-file"

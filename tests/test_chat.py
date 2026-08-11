@@ -37,7 +37,8 @@ def chat_env(client, student_ctx):
     base = NoRAGStrategy(llm_func=FakeLLM(default="[base-llm] general answer."))
     condense_llm = FakeLLM(default=CONDENSED_Q)
     client.app.state.provider = FakeProvider(
-        by_key={"cograg_safe": grounded, "no_rag": base}, llm=condense_llm)
+        by_key={"vector": grounded, "cograg_safe": grounded, "no_rag": base},
+        llm=condense_llm)
     yield condense_llm
     client.app.state.provider = orig
 

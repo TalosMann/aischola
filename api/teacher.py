@@ -41,6 +41,7 @@ class CorpusResponse(BaseModel):
     status: str
     document_count: int
     rag_strategy: str
+    graph_status: str          # none | building | ready | failed (background graph)
 
 
 class UploadResponse(BaseModel):
@@ -65,7 +66,7 @@ def _doc_count(db: Session, corpus_id: int) -> int:
 def _corpus_resp(db: Session, c: Corpus) -> CorpusResponse:
     return CorpusResponse(id=c.id, name=c.name, status=c.status,
                           document_count=_doc_count(db, c.id),
-                          rag_strategy=c.rag_strategy)
+                          rag_strategy=c.rag_strategy, graph_status=c.graph_status)
 
 
 @router.post("/corpuses", response_model=CorpusResponse, status_code=201)
@@ -215,6 +216,6 @@ async def build_structure(corpus_id: int, request: Request, background: Backgrou
     n = persist_topics(db, corpus_id, topics)
     db.commit()          # commit so the background precompute sees the topics
     background.add_task(precompute_corpus, request.app.state, corpus_id,
-                        user.institution_id, strategy_key=corpus.rag_strategy)
+                        user.institution_id, strategy_key="vector")
     log.info("teacher.structure_built", corpus_id=corpus_id, nodes=n, by=user.id)
     return StructureBuildResponse(corpus_id=corpus_id, topics=n)

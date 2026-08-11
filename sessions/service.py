@@ -22,7 +22,7 @@ from core.logging import get_logger
 from core.types import LessonContent, QAPair
 from db.models import LearningSession, SessionStep, StudentProfile
 from delivery.factory import build_delivery_mode
-from lessons.content import get_content, strategy_for_topic
+from lessons.content import get_content
 from lessons.synthesis import synthesize_focus
 from sessions.personalize import personalized_order
 from sessions.planner import EXPLAIN_KINDS, GAME_KINDS, KIND_COGNITIVE, build_plan
@@ -93,9 +93,9 @@ async def _materialize(app_state, cfg: Config, db: Session, session: LearningSes
 async def start_session(app_state, cfg: Config, db: Session, *, user,
                         topic_text: str, topic_id: str | None = None,
                         strategy_key: str | None = None) -> tuple[LearningSession, SessionStep]:
-    # Route through the strategy this topic's corpus was indexed with (Phase E),
-    # so the query store matches the index store; fall back to the config default.
-    key = strategy_key or strategy_for_topic(db, topic_id) or cfg.rag.strategy
+    # Lessons/sessions serve from the fast VECTOR tier (Phase F) — always built
+    # first (ready in minutes) while any graph strategy builds in the background.
+    key = strategy_key or "vector"
     prof = db.get(StudentProfile, user.id)
     level = (prof.education_level if prof else "high_school") or "high_school"
 

@@ -34,7 +34,7 @@ def session_env(client, student_ctx):
                                "energy molecule made by mitochondria."},
                     default=SYNTHESIS_JSON)
     client.app.state.provider = FakeProvider(
-        by_key={"cograg_safe": grounded, "no_rag": base}, llm=synth)
+        by_key={"vector": grounded, "cograg_safe": grounded, "no_rag": base}, llm=synth)
     client.app.state.synthesizer = ContentSynthesizer(lambda: synth)
     yield
     client.app.state.provider, client.app.state.synthesizer = orig_p, orig_s

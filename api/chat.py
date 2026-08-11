@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from api.deps import get_config, get_db, require_role
 from chat.service import (create_conversation, get_owned_conversation, history,
+                          resolve_chat_strategy,
                          post_message)
 from core.config import Config
 from db.models import Conversation, User
@@ -77,7 +78,10 @@ async def start(body: StartRequest, request: Request,
                 user: User = Depends(require_role(*_LEARNER_ROLES))):
     if user.institution_id is None:
         raise HTTPException(status_code=400, detail="User has no institution")
-    key = body.strategy or cfg.rag.strategy
+    # Default (Phase F): use the configured graph strategy only once a corpus's
+    # graph has finished building; until then serve chat from the fast vector
+    # tier. An explicit picker choice still wins.
+    key = body.strategy or resolve_chat_strategy(db, user.institution_id, cfg.rag.strategy)
     if key not in REGISTRY:
         raise HTTPException(status_code=400, detail=f"Unknown strategy '{key}'")
     conv = create_conversation(db, user, rag_strategy=key, title=body.title)

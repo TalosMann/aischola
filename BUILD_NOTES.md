@@ -858,6 +858,26 @@ for immediate usability; the graph strategies remain for richer chat when you ca
 afford the slow index. (Next: the two-phase auto-upgrade — index `vector` first,
 build the graph in the background on the SAME corpus, switch chat over when ready.)
 
+## Phase F — Two-phase indexing (vector-first, graph in background) (done 2026-08-06)
+HyperRAG/CogRAG indexing is hours; the user wanted a corpus usable immediately
+with the graph building in the background. Since only chat needs the graph
+(everything else uses `retrieve_context` = vector), a corpus now indexes in two
+phases. **Exit — full suite 223 passed / 7 skipped.**
+- **`corpus.graph_status`** (Alembic `a3c7e9d1b5f8`): none | building | ready |
+  failed. `rag/factory.GRAPH_STRATEGIES` / `is_graph`.
+- **Two-phase `run_ingestion`:** phase 1 builds a fast **`vector`** index →
+  corpus `ready` in minutes; then (same background task, corpus already usable)
+  phase 2 builds the chosen **graph** strategy → `graph_status` ready/failed.
+  Structure + warm-cache precompute run off the vector tier after phase 1.
+- **Routing:** lessons/sessions/precompute retrieve via **`vector`** always (fast,
+  always ready); chat defaults (via `resolve_chat_strategy`) to the configured
+  graph strategy only once a corpus's graph is `ready`, else `vector` — so chat
+  works immediately and upgrades when the graph lands. `corpus.rag_strategy` now
+  means "which graph to build in the background."
+- Teacher table shows `graph: building/ready`. Re-index (persistent LLM cache)
+  resumes phase 2. **Run `alembic upgrade head` on existing DBs; re-index old
+  corpuses so they get a vector index.**
+
 **Deliberately NOT done (per the Part-2 discussion):** did not strip the
 application-layer grounding — it guards aischola's OWN downstream generation
 (synthesis/grading/chat), which the RAG never sees. The one remaining

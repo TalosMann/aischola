@@ -22,10 +22,26 @@ from sqlalchemy.orm import Session
 from core.config import Config
 from core.logging import get_logger
 from core.types import inst_ns
-from db.models import ChatMessage, Conversation, User
+from db.models import ChatMessage, Conversation, Corpus, User
+from rag.factory import is_graph
 from rag.router import RAGRouter
 
 log = get_logger("schola.chat")
+
+
+def resolve_chat_strategy(db: Session, institution_id: int, cfg_default: str) -> str:
+    """Default chat strategy (Phase F): the configured graph strategy only if the
+    institution has a corpus whose graph has finished building; otherwise the
+    always-ready fast `vector` tier — so chat works immediately while the graph
+    builds in the background."""
+    if is_graph(cfg_default):
+        ready = db.scalar(select(Corpus.id).where(
+            Corpus.institution_id == institution_id,
+            Corpus.rag_strategy == cfg_default,
+            Corpus.graph_status == "ready").limit(1))
+        if ready:
+            return cfg_default
+    return "vector"
 
 HISTORY_TURNS = 6           # recent messages fed to the condense step
 
