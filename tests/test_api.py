@@ -175,7 +175,7 @@ def test_strategy_catalog_lists_selectable_pipelines(client):
     assert r.status_code == 200, r.text
     body = r.json()
     keys = [s["key"] for s in body["strategies"]]
-    assert keys == ["no_rag", "cograg_safe", "cograg_official", "hyperrag"]  # presentation order
+    assert keys == ["no_rag", "vector", "cograg_safe", "cograg_official", "hyperrag"]  # order
     by_key = {s["key"]: s for s in body["strategies"]}
     # Ungrounded baseline is flagged so the UI can warn before it's picked.
     assert by_key["no_rag"]["grounded"] is False

@@ -845,6 +845,19 @@ and history**, so no response caching ever happened. Fixes:
   (gitignored). **Practical note:** Zhipu's 1301 filter is glm-specific — set
   `DEEPSEEK_API_KEY` to switch providers and avoid it entirely.
 
+### Fast `vector` strategy — usable-immediately RAG (done 2026-08-06)
+HyperRAG/CogRAG indexing is hours (per-chunk LLM entity/relation extraction). But
+**everything except chat uses `retrieve_context` (plain top-k vector retrieval)** —
+only chat needs the hypergraph. So added a `vector` strategy: chunk (tiktoken) +
+bge-m3 embed + nano-vectordb cosine retrieval, **no LLM extraction** → indexes in
+minutes and the whole app (lessons/games/sessions/structure/diagnostic + a
+grounded top-k `query` for chat) works immediately. `rag/strategies/vector.py`,
+registered as `vector` (grounded); passed the plug-in conformance contract on
+first run. **Full suite 223 passed / 7 skipped.** Pick "Vector (fast)" per corpus
+for immediate usability; the graph strategies remain for richer chat when you can
+afford the slow index. (Next: the two-phase auto-upgrade — index `vector` first,
+build the graph in the background on the SAME corpus, switch chat over when ready.)
+
 **Deliberately NOT done (per the Part-2 discussion):** did not strip the
 application-layer grounding — it guards aischola's OWN downstream generation
 (synthesis/grading/chat), which the RAG never sees. The one remaining

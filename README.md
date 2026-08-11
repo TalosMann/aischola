@@ -42,14 +42,18 @@ are each swappable from `config.yaml` or per-request without touching the core.
 
 | Tool | Why | Notes |
 |---|---|---|
-| **Python 3.12+** | the app | `python3.12` on macOS (Homebrew: `brew install python@3.12`) |
+| **Python 3.12+** | the app | macOS: `brew install python@3.12` (needs [Homebrew](https://brew.sh)) |
 | **Docker Desktop** | Postgres + pgvector | Apple-Silicon build on Mac; Windows build on Windows |
-| **Git** | clone | — |
+| **Xcode Command Line Tools** (macOS) | `git` + a C compiler for the odd source-built wheel | `xcode-select --install` |
+| **Git** | clone | comes with Xcode CLT on macOS |
 | **Internet (first run only)** | downloads the **bge-m3** embedding model (~2.2 GB) from HuggingFace on the first index/query | cached afterward in `~/.cache/huggingface` |
-| **An LLM API key** | chat, lessons, tests, structure, diagnostics | one of `ZHIPU_API_KEY`, `DEEPSEEK_API_KEY`, `SILICONFLOW_API_KEY` |
+| **An LLM API key** | chat, lessons, tests, structure, diagnostics | one of `DEEPSEEK_API_KEY`, `ZHIPU_API_KEY`, `SILICONFLOW_API_KEY` (DeepSeek recommended — no content-filter surprises) |
 
-The embedding-model weights and the built RAG indexes are **not** in the repo
-(they're regenerable). See *The RAG pipeline* below.
+Everything else installs via **`pip install -e ".[dev]"`** — `pyproject.toml` is
+the authoritative library list (no system packages needed beyond the above; all
+deps ship arm64/x86 wheels). Postgres is **not** installed natively — Docker
+provides it. The embedding-model weights and the built RAG indexes are **not** in
+the repo (regenerable). See *The RAG pipeline* below.
 
 ---
 
@@ -141,18 +145,42 @@ and are recreated on each machine:
 |---|---|---|
 | `venv/` | platform-specific virtualenv | `pip install -e ".[dev]"` |
 | **bge-m3 weights (~2.2 GB)** | the embedding model | auto-downloaded from HuggingFace on first index/query |
-| `schola_runtime/` + Postgres volume | built cograg indexes, uploads, logs, DB rows | **re-index** by re-uploading the corpus |
+| `schola_runtime/` (files) | the RAG index each strategy builds + uploads + logs + LLM cache | **re-index**, or transfer (below) |
+| Postgres volume | ALL relational data: users, corpuses, the **topic map** (`corpus_topics`), the precomputed **warm cache** (`topic_content`), sessions, mastery | **re-index**, or transfer (below) |
 
-**Moving machines = re-index.** The build indexes and the DB rows are
-instance-specific and must stay in sync, so the clean path after cloning is:
-fresh DB (`alembic upgrade head`) → re-upload the corpus → it re-indexes. (You
-*can* migrate instead by `pg_dump`-ing the DB **and** copying `schola_runtime/`
-together, but re-indexing is simpler for a dev move.)
+**Two local stores, neither in git.** The **topic map** (the Poincaré tree) and
+the warm cache live in **Postgres** (the Docker volume); the **RAG index** that
+chat/sessions retrieve from lives in **`schola_runtime/<strategy>/<namespace>/`**
+files. They reference each other (corpus ids / namespaces), so they must stay in
+sync.
 
-**Runtime-selectable strategies** (`GET /rag/strategies`): `no_rag` (base LLM,
-used as the out-of-scope fallback), `cograg_safe` (default — grounded,
-zero-hallucination gate), `cograg_official` (comparison). Selectable per request
-or via `config.yaml`.
+**Clean move = re-index.** Fresh DB (`alembic upgrade head`) → upload the corpus →
+it re-indexes. bge-m3 re-downloads automatically.
+
+**Skip re-indexing** (worth it once a corpus is *fully* indexed — indexing is
+slow). Move BOTH stores together, from the same moment. These are **data, not
+secrets** — don't put them in the secrets zip; they can be large. On the source
+machine (DB container up):
+```bash
+docker compose exec -T db pg_dump -U schola schola > schola.sql
+tar czf schola_runtime.tgz schola_runtime
+# move schola.sql + schola_runtime.tgz to the Mac (Google Drive, etc.)
+```
+On the Mac, after `git clone` + restoring `.env` + `docker compose up -d db`
+(do **not** run `alembic upgrade head` — the dump already carries the schema):
+```bash
+docker compose exec -T db psql -U schola -d schola < schola.sql
+tar xzf schola_runtime.tgz          # into the repo root
+```
+Then run uvicorn — topic map, warm cache, and indexed corpus all intact, no
+re-index. (bge-m3 still downloads on first query; that's separate.)
+
+**Strategies** (`GET /rag/strategies`): `no_rag` (base LLM, the out-of-scope
+fallback), `cograg_safe` (default — grounded, verify-then-compose gate),
+`cograg_official` and `hyperrag` (hypergraph RAG; comparison). Chosen **per corpus
+at creation** (teacher dashboard dropdown) — all of that corpus's uploads and
+sessions use it. Indexing is crash-durable and **resumable** (a persistent LLM
+cache); use the **Re-index** button to continue a run that stopped.
 
 ---
 

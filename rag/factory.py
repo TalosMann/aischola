@@ -42,6 +42,13 @@ def _build_cograg_official(cfg: Config, *, llm_func=None, embedder=None) -> RAGS
                                   working_dir=cfg.working_dir)
 
 
+def _build_vector(cfg: Config, *, llm_func=None, embedder=None) -> RAGStrategy:
+    from rag.strategies.vector import VectorStrategy
+    llm_func, embedder = _common(cfg, llm_func, embedder)
+    return VectorStrategy(llm_func=llm_func, embedder=embedder,
+                          working_dir=cfg.working_dir, top_k=cfg.rag.top_k)
+
+
 def _build_hyperrag(cfg: Config, *, llm_func=None, embedder=None) -> RAGStrategy:
     from rag.strategies.hyperrag import HyperRAGStrategy
     llm_func, embedder = _common(cfg, llm_func, embedder)
@@ -72,6 +79,7 @@ class StrategyInfo:
 # Order here is the order the picker/table presents.
 REGISTRY: dict[str, Callable[..., RAGStrategy]] = {
     "no_rag": _build_no_rag,
+    "vector": _build_vector,
     "cograg_safe": _build_cograg_safe,
     "cograg_official": _build_cograg_official,
     "hyperrag": _build_hyperrag,
@@ -84,6 +92,12 @@ STRATEGY_INFO: dict[str, StrategyInfo] = {
                      "retrieval. Ungrounded comparison baseline — NOT "
                      "hallucination-resistant; may fabricate. Not for the "
                      "student-facing default.")),
+    "vector": StrategyInfo(
+        key="vector", display_name="Vector (fast)", grounded=True,
+        description=("Plain vector RAG: chunk + embed + cosine retrieval, no LLM "
+                     "entity extraction — so it indexes in MINUTES and is usable "
+                     "immediately. Grounded top-k retrieval; lacks the multi-hop "
+                     "graph reasoning the Cog-RAG/HyperRAG strategies add in chat.")),
     "cograg_safe": StrategyInfo(
         key="cograg_safe", display_name="Cog-RAG (Safe)", grounded=True,
         description=("Cog-RAG retrieval with verify-then-compose grounding: "
