@@ -1,31 +1,36 @@
-"""Learning-session orchestration (Phase D-2).
+"""Learning-session orchestration (Phase D-2, pacing + history chat Phase H).
 
 One synthesis per session (fast `retrieve_context` + one LLM call); every step is
 materialized deterministically from that stored content — games via their
 delivery mode, explanations from the script. A game step's result updates
 cognitive-gated mastery and, on misses, (a) enqueues the missed Q&A for spaced
 review and (b) inserts a FOCUSED re-explanation before the next activity.
+
+Phase H: reading beats are sized to the student's pacing (words per beat,
+beats per game — sessions/pacing.py), and the session records the pacing it ran
+with so the next one can learn from it.
 """
 from __future__ import annotations
 
 import dataclasses
-import re
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from assessment.mastery import apply_results
+from assessment.evidence import record_and_apply
 from assessment.review import enqueue_miss
 from core.config import Config
 from core.logging import get_logger
 from core.types import LessonContent, QAPair
 from db.models import LearningSession, SessionStep, StudentProfile
 from delivery.factory import build_delivery_mode
-from lessons.content import get_content
-from lessons.synthesis import synthesize_focus
+from lessons.content import get_content, store_figures
+from lessons.synthesis import extract_figures, synthesize_focus
+from sessions.pacing import pacing_for
 from sessions.personalize import personalized_order
-from sessions.planner import EXPLAIN_KINDS, GAME_KINDS, KIND_COGNITIVE, build_plan
+from sessions.planner import (EXPLAIN_KINDS, GAME_KINDS, KIND_COGNITIVE,
+                              build_plan, segment_script)
 
 log = get_logger("schola.sessions")
 
@@ -39,21 +44,6 @@ def _lesson_content(c: dict) -> LessonContent:
                          distractors=list(q.get("distractors") or []))
                   for q in c.get("qa_pairs") or []],
         sequence=list(c.get("sequence") or []))
-
-
-def _split_script(script: str, n: int) -> list[str]:
-    """Split the explanation into `n` progressive segments (one per teaching
-    beat) — by paragraphs, falling back to grouped sentences."""
-    s = (script or "").strip()
-    if n <= 1 or not s:
-        return [s]
-    parts = [p.strip() for p in re.split(r"\n\s*\n", s) if p.strip()]
-    if len(parts) < n:                       # not enough paragraphs → use sentences
-        parts = [x.strip() for x in re.split(r"(?<=[.!?])\s+", s) if x.strip()]
-    if len(parts) <= n:
-        return parts or [s]
-    per = -(-len(parts) // n)                 # ceil → n contiguous chunks
-    return [" ".join(parts[i:i + per]) for i in range(0, len(parts), per)][:n]
 
 
 async def _build_step_content(app_state, cfg: Config, kind: str, content: dict,
@@ -85,6 +75,13 @@ async def _materialize(app_state, cfg: Config, db: Session, session: LearningSes
                        cognitive=KIND_COGNITIVE.get(kind, ""), content=content)
     db.add(step)
     db.flush()
+    # Game steps carry their own ids so a game that talks to the server per turn
+    # (history_chat) can address itself without the runner passing state around.
+    if step.content.get("kind") == "game":
+        step.content = {**step.content,
+                        "data": {**(step.content.get("data") or {}),
+                                 "session_id": session.id, "step_id": step.id}}
+        db.flush()
     return step
 
 
@@ -99,17 +96,43 @@ async def start_session(app_state, cfg: Config, db: Session, *, user,
     prof = db.get(StudentProfile, user.id)
     level = (prof.education_level if prof else "high_school") or "high_school"
 
+    # Starting fresh abandons any dangling active session — the student moved
+    # on. Deliberate (Phase H data collection): WHERE a student walks away is a
+    # pacing/format signal, and "abandoned" makes it queryable.
+    stale = db.execute(update(LearningSession)
+                       .where(LearningSession.student_id == user.id,
+                              LearningSession.status == "active")
+                       .values(status="abandoned")).rowcount
+    if stale:
+        log.info("session.abandoned_stale", user_id=user.id, count=stale)
+
     # D-4: warm cache first (instant DB read); else synthesize live + backfill.
     content = await get_content(app_state, cfg, db, topic_text=topic_text,
                                 topic_id=topic_id, level=level, strategy_key=key,
                                 institution_id=user.institution_id)
     content = dict(content)          # own copy — we add per-session 'segments'
-    # D-3: order the games best-fit-first for this student (random until enough data).
+
+    # Phase H: pre-H cached rows have figures=None (never extracted). Extract
+    # once from the stored source and persist, so the historical-figure game
+    # knows whether this topic has anyone to talk to.
+    if content.get("figures") is None and not content.get("out_of_scope"):
+        content["figures"] = await extract_figures(
+            app_state.provider.llm(), topic_text, content.get("source", ""))
+        if content["figures"] is not None:
+            store_figures(db, topic_id=topic_id, level=level, strategy=key,
+                          figures=content["figures"])
+
+    # Phase H pacing: beats sized to the student's reading, games every N beats.
+    pacing = pacing_for(db, user.id, level)
+    segments = segment_script(content.get("script", ""), pacing["beat_words"])
+    # D-3: order the games best-fit-first for this student (cognitive easy→hard
+    # until enough data).
     plan = build_plan(content,
-                      order_games=lambda gs: personalized_order(db, user.id, gs))
-    # One explanation segment per teaching beat (each 'explain' in the plan).
-    content["segments"] = _split_script(content.get("script", ""),
-                                        plan.count("explain") or 1)
+                      order_games=lambda gs: personalized_order(db, user.id, gs),
+                      beats_per_game=pacing["beats_per_game"],
+                      n_segments=len(segments))
+    content["segments"] = segments
+    content["pacing"] = pacing
 
     session = LearningSession(student_id=user.id, topic_text=topic_text,
                               topic_id=topic_id, rag_strategy=key, plan=plan,
@@ -118,34 +141,22 @@ async def start_session(app_state, cfg: Config, db: Session, *, user,
     db.flush()
     step = await _materialize(app_state, cfg, db, session, 0, plan[0])
     log.info("session.started", user_id=user.id, session_id=session.id,
-             topic=topic_text, plan=plan, cached=content.get("cached"),
-             out_of_scope=content.get("out_of_scope"))
+             topic=topic_text, plan=plan, pacing=pacing,
+             cached=content.get("cached"), out_of_scope=content.get("out_of_scope"))
     return session, step
 
 
 # ── advance ──────────────────────────────────────────────────────────────────
 
-def _profile(db: Session, uid: int) -> StudentProfile:
-    p = db.get(StudentProfile, uid)
-    if p is None:
-        p = StudentProfile(user_id=uid)
-        db.add(p)
-    return p
-
-
 def _apply_mastery(db: Session, user, session: LearningSession, step: SessionStep) -> None:
     if not session.topic_id or not step.cognitive:
         return                    # only topic-launched sessions colour a node
-    profile = _profile(db, user.id)
-    hist = dict(profile.interaction_history or {})
-    mastery = dict(hist.get("mastery", {}))
-    apply_results(mastery, [{"topic_id": session.topic_id, "cognitive": step.cognitive,
-                             "correct": step.correct, "total": step.total,
-                             "title": session.topic_text}],
-                  now=datetime.now(timezone.utc).isoformat())
-    hist["mastery"] = mastery
-    profile.interaction_history = hist
-    db.flush()
+    record_and_apply(db, user.id,
+                     [{"topic_id": session.topic_id, "cognitive": step.cognitive,
+                       "correct": step.correct, "total": step.total,
+                       "title": session.topic_text,
+                       "detail": {"kind": step.kind, "session_id": session.id}}],
+                     source="session_step", source_id=step.id)
 
 
 def _handle_missed(db: Session, user, session: LearningSession,

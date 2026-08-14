@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from assessment.evidence import locked_profile
 from assessment.generation import difficulty_for, generate_questions
 from assessment.grading import grade_answer
 from core.config import Config
@@ -108,10 +109,7 @@ async def submit_attempt(app_state, db: Session, *, student: User, test: Test,
 
 def _record_in_profile(db: Session, student_id: int, test: Test,
                        attempt: TestAttempt) -> None:
-    profile = db.get(StudentProfile, student_id)
-    if profile is None:
-        profile = StudentProfile(user_id=student_id)
-        db.add(profile)
+    profile = locked_profile(db, student_id)
     # Copy-then-reassign so SQLAlchemy sees the JSONB change.
     hist = dict(profile.interaction_history or {})
     assessments = list(hist.get("assessments", []))

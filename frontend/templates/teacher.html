@@ -72,6 +72,13 @@
      <button class="ghost" id="add-sa">+ Short answer</button></p>
   <p><button id="save-test">Save test</button> <span id="test-out" class="muted"></span></p>
 </div>
+
+<div class="card">
+  <h2>API usage <button class="ghost" id="usage-reset" style="float:right">Reset</button></h2>
+  <p class="muted">Actual LLM calls + tokens since the last reset (cache hits aren't
+    counted). Reset before indexing a corpus to measure that corpus exactly.</p>
+  <p id="usage-out">—</p>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -184,6 +191,26 @@ function addQuestion(type) {
 }
 document.getElementById('add-mcq').onclick = () => addQuestion('mcq');
 document.getElementById('add-sa').onclick = () => addQuestion('short_answer');
+
+// ── live API-usage readout ──────────────────────────────────────────────────
+async function loadUsage() {
+  const el = document.getElementById('usage-out');
+  try {
+    const u = await api('/admin/usage');
+    const t = u.totals;
+    el.innerHTML =
+      '<b>' + t.calls.toLocaleString() + '</b> calls · ' +
+      (t.prompt_tokens / 1e6).toFixed(2) + 'M input + ' +
+      (t.completion_tokens / 1e6).toFixed(2) + 'M output tokens · est. <b>$' +
+      u.estimated_usd.toFixed(2) + '</b> <span class="muted">(DeepSeek rates; since ' +
+      (u.since || '').slice(0, 16).replace('T', ' ') + ')</span>';
+  } catch (e) { el.textContent = 'unavailable'; }
+}
+document.getElementById('usage-reset').onclick = async () => {
+  await api('/admin/usage/reset', { method: 'POST' }); loadUsage();
+};
+loadUsage();
+setInterval(loadUsage, 15000);   // refresh while an index runs
 
 document.getElementById('save-test').onclick = async () => {
   const title = document.getElementById('test-title').value.trim();

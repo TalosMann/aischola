@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from assessment.evidence import locked_profile, record_and_apply
 from assessment.generation import generate_questions
 # The mastery model lives in assessment.mastery (Phase D-0). Re-exported here so
 # existing imports (and tests) keep working; the diagnostic is a recognition-only
@@ -28,7 +29,7 @@ from assessment.generation import generate_questions
 from assessment.mastery import MASTERY_LEVELS, mastery_for  # noqa: F401
 from core.config import Config
 from core.logging import get_logger
-from db.models import Corpus, CorpusTopic, StudentProfile
+from db.models import Corpus, CorpusTopic
 
 log = get_logger("schola.diagnostic")
 
@@ -75,42 +76,33 @@ async def build_diagnostic(app_state, cfg: Config, db: Session, *, user,
 def record_mastery(db: Session, user_id: int, results: list[dict]) -> dict:
     """Write per-topic mastery into the profile and fold an aggregate score into
     the assessment history (so difficulty_for adapts too). Returns the mastery
-    map keyed by structure node id (``t{id}``)."""
-    profile = db.get(StudentProfile, user_id)
-    if profile is None:
-        profile = StudentProfile(user_id=user_id)
-        db.add(profile)
-    # Copy-then-reassign so SQLAlchemy sees the JSONB change.
-    hist = dict(profile.interaction_history or {})
-    mastery = dict(hist.get("mastery", {}))
+    map keyed by structure node id (``t{id}``).
+
+    Placement semantics (ratio → level, may place DOWN) live in
+    assessment.mastery.apply_placement; the evidence row is flagged `placement`
+    so a later rebuild replays it the same way."""
     now = datetime.now(timezone.utc).isoformat()
-    agg_c = agg_t = 0
-    for r in results:
-        c, t = int(r.get("correct", 0)), int(r.get("total", 0))
-        cog = r.get("cognitive", "recognition")
-        agg_c += c
-        agg_t += t
-        # Placement level via the ratio (full ladder); also seed the cognitive
-        # tally so later sessions can gate/raise off the same record.
-        entry = dict(mastery.get(r["topic_id"]) or {})
-        buckets = dict(entry.get("cognitive") or {})
-        b = dict(buckets.get(cog) or {"correct": 0, "total": 0})
-        b["correct"] += c
-        b["total"] += t
-        buckets[cog] = b
-        entry.update({"level": mastery_for(c, t), "correct": c, "total": t,
-                      "title": r.get("title", entry.get("title", "")),
-                      "cognitive": buckets, "at": now})
-        mastery[r["topic_id"]] = entry
-    hist["mastery"] = mastery
-    if agg_t:
+    agg_c = sum(int(r.get("correct", 0)) for r in results)
+    agg_t = sum(int(r.get("total", 0)) for r in results)
+
+    record_and_apply(db, user_id,
+                     [{"topic_id": r.get("topic_id"),
+                       "cognitive": r.get("cognitive", "recognition"),
+                       "correct": int(r.get("correct", 0)),
+                       "total": int(r.get("total", 0)),
+                       "title": r.get("title", "")} for r in results],
+                     source="diagnostic", placement=True)
+
+    profile = locked_profile(db, user_id)     # already locked above; same row
+    hist = dict(profile.interaction_history or {})   # copy-then-reassign so
+    if agg_t:                                        # SQLAlchemy sees the change
         assessments = list(hist.get("assessments", []))
         assessments.append({"test_id": None, "origin": "diagnostic",
                             "score": float(agg_c), "max_score": float(agg_t),
                             "at": now})
         hist["assessments"] = assessments
-    profile.interaction_history = hist
-    db.flush()
+        profile.interaction_history = hist
+        db.flush()
     log.info("diagnostic.recorded", user_id=user_id, topics=len(results),
              score=agg_c, max_score=agg_t)
-    return mastery
+    return dict(hist.get("mastery", {}))

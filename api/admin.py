@@ -122,3 +122,23 @@ def create_access_code(
     return AccessCodeResponse(code=ac.code, role=ac.role,
                               uses_remaining=ac.uses_remaining,
                               expires_at=ac.expires_at)
+
+
+# ─── LLM API usage metering (calls + tokens + estimated cost) ────────────────
+@router.get("/usage")
+def get_usage(input_rate: float = 0.27, output_rate: float = 1.10,
+              _user: User = Depends(require_role("institution_admin", "teacher"))):
+    """Actual LLM usage since the last reset — calls, prompt/completion tokens,
+    and an estimated USD cost. Pass input_rate/output_rate (USD per 1M tokens)
+    to match your provider's real prices."""
+    from core.usage import METER
+    return METER.snapshot(input_rate=input_rate, output_rate=output_rate)
+
+
+@router.post("/usage/reset")
+def reset_usage(_user: User = Depends(require_role("institution_admin", "teacher"))):
+    """Zero the meter — call this right before indexing a corpus to measure that
+    corpus's exact usage."""
+    from core.usage import METER
+    METER.reset()
+    return {"reset": True}

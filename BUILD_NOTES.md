@@ -878,9 +878,112 @@ phases. **Exit — full suite 223 passed / 7 skipped.**
   resumes phase 2. **Run `alembic upgrade head` on existing DBs; re-index old
   corpuses so they get a vector index.**
 
+### LLM usage metering (done 2026-08-06)
+To true up the DeepSeek budget estimate against a real corpus index. `core/usage.py`
+`UsageMeter` (process-wide, thread-safe, persisted to `working_dir/usage.json` so an
+hours-long index survives a restart); `core/llm._record_usage` folds each
+completion's `usage` (prompt/completion + DeepSeek `prompt_cache_hit_tokens`) in —
+cache hits never reach the LLM so they're correctly uncounted. `GET /admin/usage`
+(calls, tokens, estimated USD; accepts real input_rate/output_rate) + `POST
+/admin/usage/reset`; a live "API usage" card on the teacher dashboard (auto-refresh
+every 15s). Workflow: Reset → index a corpus → read exact calls/tokens/cost.
+Full suite 226 passed / 7 skipped.
+
 **Deliberately NOT done (per the Part-2 discussion):** did not strip the
 application-layer grounding — it guards aischola's OWN downstream generation
 (synthesis/grading/chat), which the RAG never sees. The one remaining
 strategy-specific coupling (chat naturalize checks `mode=="safe"` + uses
 cograg_safe.grounding) is the thing to decouple next to make chat fully
 strategy-agnostic. **Run `alembic upgrade head` on any existing DB.**
+
+## Phase H — Research-backed session template, per-student pacing, talk-to-history (2026-08-13)
+
+### H-1 The default teaching template (before any student data)
+
+Went to the learning-science literature for the "cold start" template — what a
+session should look like before the student's own data can personalize it.
+Anchors used (full trail in the PR/chat):
+
+- **Rosenshine, *Principles of Instruction* (2012)** — begin with short review;
+  present new material in **small steps with student practice after each step**;
+  ask many questions; obtain a **high success rate (~80%)**; scaffold; close
+  with independent practice. The most effective teachers taught small amounts,
+  then guided practice — exactly an interleave, not a lecture-then-quiz.
+  (overviews: innerdrive.co.uk, structural-learning.com, educationcorner.com)
+- **Mayer, segmenting principle** (Cambridge Handbook of Multimedia Learning) —
+  learner-paced **short segments beat one continuous block**; study segments
+  were as small as 1–2 sentences.
+- **Szpunar, Khan & Schacter (2013, PNAS)** — **interpolated questions between
+  ~5-minute lecture segments** cut mind-wandering, improved retention, reduced
+  anxiety. Our beats sit far inside that ceiling.
+- **Adjunct-question research** (Rothkopf lineage; recent L2 replication, PMC) —
+  questions placed **after** a text segment aid retention more than before it.
+- **Roediger & Karpicke (2006)** — retrieval practice beats restudy; frequent
+  low-stakes testing is the mechanism our games already implement.
+
+The D-2 template (explain → game → … → explain_back, random game order) was
+already Rosenshine-shaped. What the research corrected:
+
+1. **Beats are now sized by words, not by game count** (`planner.segment_script`):
+   target = the student's reading speed × **45 seconds**. Education-level
+   defaults until measured: 60/110/160/200/240 wpm (kindergarten→college) →
+   ~45–180 words/beat, clamped 60–260.
+2. **Games default to cognitive easy→hard** (`planner.cognitive_order`):
+   recognition → association/recall → sequence/application → production —
+   scaffolding toward the high-success-rate principle. (Replaces random; D-3
+   preference ordering still takes over once data exists, ε=0.2 keeps exploring.)
+3. **Practice cadence is a learned knob, not a constant** (below).
+4. Production (teach-the-AI) still closes every grounded session.
+
+### H-2 Pacing as a per-student dimension (`sessions/pacing.py`)
+
+The user hypothesis this phase instruments: some students want a game after
+every paragraph; others want to read a whole subtopic first; some want light
+games often and heavy games rarely. So pacing is now **measured, explored, and
+adapted** per student — derive-on-read like personalize.py, zero new tables:
+
+- **Reading speed**: median wpm over completed explain beats (dwell =
+  `created_at→completed_at`, guards 5s–600s, ≥20 words, ≥6 samples) → replaces
+  the level default in beat sizing.
+- **Cadence (beats_per_game)**: arms {1, 2}. Default 1 (Rosenshine). ε=0.2 of
+  sessions run the other arm; once both arms have ≥6 graded games, exploit
+  0.6·accuracy + 0.4·completion (ties → 1). Reconstructed from stored plans +
+  step rows (`density_stats`) — no schema.
+- **New signals recorded**: explicit `skipped` flag on step results (skip ≠
+  played-badly); starting a new session **auto-abandons** a dangling active one
+  (where students walk away is now queryable); each session stores the
+  `pacing` it actually ran with in its content.
+
+### H-3 Talk-to-history game (grounded ScholaNova port)
+
+Its own game like the others: `delivery/modes/history_chat.py` (+ registry) →
+`games/history_chat.js`; runs inside sessions, gates the **application** rung.
+The ScholaNova original (`history_routes.py`) was ungrounded, unauthenticated,
+cached one global character per topic in process memory, and trusted
+client-replayed history. The port inverts all four:
+
+- **Figures come from the corpus**: synthesis now extracts real people *named
+  in the SOURCE* (`figures` in the synthesis JSON; `topic_content.figures`,
+  Alembic `b5e9c4d7a1f2`; NULL = pre-H row → backfilled once at next session
+  start via `extract_figures`). No figures / out-of-scope → the game simply
+  isn't scheduled.
+- **The persona is grounded twice** (`sessions/history.py`): prompt rules
+  (only MATERIAL facts; in-character deflection off-source; respectful,
+  age-appropriate, no invented memories) **plus** the deterministic
+  `flagged_specifics` checker on every reply — flagged → one firmer retry →
+  fixed no-specifics deflection line. Same checker chat's naturalize uses.
+- **It assesses**: every 2nd figure reply ends with a grounded probe
+  (`followup_question`); the student's answer is graded against the source
+  (`grade_explanation`); the tally is the step result → cognitive mastery +
+  LearningEvidence through the normal session path. Caps: 3 probes, 12 replies.
+- **Server-authoritative transcript**: turns persist on the step row
+  (`POST /student/sessions/{sid}/steps/{step_id}/history-turn`); the client
+  never supplies history; resume re-serves the stored transcript.
+
+### Exit evidence
+**Full suite 266 passed / 7 skipped** (up from 226 — Phase G evidence + Phase H
+planner/pacing/history suites) against a fresh Postgres migrated through both
+new revisions. One shadowing bug surfaced by the run (endpoint `get_mastery`
+recursing into itself instead of the evidence helper) fixed on the spot.
+**Run `alembic upgrade head` on existing DBs** (adds `learning_evidence` +
+`topic_content.figures`).

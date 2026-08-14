@@ -69,6 +69,21 @@ async def _create_with_retry(client, max_attempts: int = 30, base_delay: float =
             await asyncio.sleep(delay)
 
 
+def _record_usage(model, usage) -> None:
+    """Fold one completion's token usage into the process usage meter (best
+    effort — never let metering break a completion)."""
+    if usage is None:
+        return
+    try:
+        from core.usage import METER
+        # DeepSeek returns prompt_cache_hit_tokens; OpenAI-compat may not.
+        cached = getattr(usage, "prompt_cache_hit_tokens", 0) or 0
+        METER.record(model, getattr(usage, "prompt_tokens", 0),
+                     getattr(usage, "completion_tokens", 0), cached)
+    except Exception:
+        pass
+
+
 def _make_provider_complete(provider):
     """Build a completion fn from a LLMProviderConfig."""
     from openai import AsyncOpenAI
@@ -92,6 +107,7 @@ def _make_provider_complete(provider):
         try:
             resp = await _create_with_retry(client, model=model, messages=messages, **kwargs)
             text = resp.choices[0].message.content
+            _record_usage(model, getattr(resp, "usage", None))
         except Exception as e:
             # A content-filter rejection must NOT abort a multi-hour index — one
             # flagged chunk contributes nothing, the rest still index. Degrade to

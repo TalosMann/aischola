@@ -7,6 +7,7 @@ const KIND_LABEL = {
   explain: 'Learn', explain_focus: 'Revisit', bubble_shooter: 'Bubble shooter',
   match_word: 'Match the word', fill_blanks: 'Fill in the blanks',
   sequence: 'Put in order', explain_back: 'Teach it back',
+  history_chat: 'Talk to history',
 };
 
 export async function startSession(container, { topic, topicId, onDone } = {}) {
@@ -100,7 +101,8 @@ function renderStep(container, sid, session, step, onDone) {
   if (renderer) renderer(stage, c.data);
   else body.innerHTML = '<p class="ls-warn">No renderer for game: ' + c.game + '</p>';
   next.onclick = () => go(captured || { correct: 0, total: 0, missed: [] });
-  inner.querySelector('.ls-skip').onclick = () => go({ correct: 0, total: 0, missed: [] });
+  inner.querySelector('.ls-skip').onclick = () =>
+    go({ correct: 0, total: 0, missed: [], skipped: true });
 }
 
 async function advance(container, sid, stepId, result, onDone) {

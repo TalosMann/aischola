@@ -58,6 +58,9 @@ def _lookup(db: Session, tid: int | None, level: str, strategy: str) -> TopicCon
 def _from_cache(tc: TopicContent, topic_text: str) -> dict:
     return {"topic": topic_text, "script": tc.script or "",
             "qa_pairs": list(tc.qa_pairs or []), "sequence": list(tc.sequence or []),
+            # None (not []) when a pre-Phase-H row was never figure-extracted —
+            # the session start backfills it once (sessions/service.py).
+            "figures": tc.figures,
             "source": tc.source or "", "out_of_scope": False, "disclaimer": None,
             "cached": True}
 
@@ -68,12 +71,25 @@ def _store(db: Session, tid: int, level: str, strategy: str, content: dict) -> N
         existing.script = content["script"]
         existing.qa_pairs = content["qa_pairs"]
         existing.sequence = content["sequence"]
+        existing.figures = content.get("figures") or []
         existing.source = content["source"]
     else:
         db.add(TopicContent(topic_id=tid, level=level, strategy=strategy,
                             script=content["script"], qa_pairs=content["qa_pairs"],
-                            sequence=content["sequence"], source=content["source"]))
+                            sequence=content["sequence"],
+                            figures=content.get("figures") or [],
+                            source=content["source"]))
     db.flush()
+
+
+def store_figures(db: Session, *, topic_id: str | None, level: str, strategy: str,
+                  figures: list[dict]) -> None:
+    """Persist a backfilled figure extraction onto the warm-cache row (no-op for
+    free-text topics or cache misses — nothing durable to attach it to)."""
+    tc = _lookup(db, _tid_int(topic_id), level, strategy)
+    if tc is not None:
+        tc.figures = list(figures or [])
+        db.flush()
 
 
 async def get_content(app_state, cfg: Config, db: Session, *, topic_text: str,
@@ -101,7 +117,8 @@ async def get_content(app_state, cfg: Config, db: Session, *, topic_text: str,
         topic_text, src, level=level, cache_key=(query_hash(topic_text), strategy_key, level))
     content = {"topic": topic_text, "script": lc.script,
                "qa_pairs": [dataclasses.asdict(q) for q in lc.qa_pairs],
-               "sequence": list(lc.sequence), "source": context,
+               "sequence": list(lc.sequence), "figures": list(lc.figures),
+               "source": context,
                "out_of_scope": out_of_scope, "disclaimer": disclaimer, "cached": False}
     # Backfill the warm cache — only when grounded and tied to a real, existing
     # topic node (a stale/synthetic topic_id must not FK-violate).

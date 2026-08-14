@@ -16,20 +16,21 @@ from core.config import Config
 from core.logging import get_logger
 from sqlalchemy import select
 
-from datetime import datetime, timezone
-
 from assessment.diagnostic import build_diagnostic, record_mastery
+from assessment.evidence import get_mastery as mastery_map
+from assessment.evidence import record_and_apply
 from assessment.explain import (followup_question, grade_explanation,
                                 grounded_reference)
-from assessment.mastery import apply_results
 from assessment.review import apply_review_result, due_count, due_items
 from core.types import SourceRef, inst_ns
 from db.models import (Corpus, CorpusTopic, LearningSession, Query, ReviewItem,
-                       SessionStep, StudentProfile, User)
+                       SessionStep, User)
 from delivery.factory import REGISTRY as DELIVERY_REGISTRY
 from lessons.service import build_lesson
 from rag.factory import REGISTRY
 from rag.router import RAGRouter
+from sessions.history import take_turn
+from sessions.history import state as history_state
 from sessions.personalize import MIN_SESSIONS, completed_sessions, format_fit
 from sessions.service import (current_step, session_dict, start_session,
                               step_dict, submit_step_result)
@@ -226,9 +227,7 @@ def get_mastery(
     user: User = Depends(require_role("student", "teacher", "institution_admin")),
 ):
     """Current per-topic mastery map (for colouring the ball on page load)."""
-    profile = db.get(StudentProfile, user.id)
-    m = (profile.interaction_history or {}).get("mastery", {}) if profile else {}
-    return {"mastery": m}
+    return {"mastery": mastery_map(db, user.id)}
 
 
 # ─── Explain-back / Teach-the-AI grading (Phase D-1) ─────────────────────────
@@ -317,18 +316,10 @@ def review_result(body: ReviewSubmit, db: Session = Depends(get_db),
             a["correct"] += 1 if r.correct else 0
             a["total"] += 1
     if agg:
-        profile = db.get(StudentProfile, user.id)
-        if profile is None:
-            profile = StudentProfile(user_id=user.id)
-            db.add(profile)
-        hist = dict(profile.interaction_history or {})
-        mastery = dict(hist.get("mastery", {}))
-        now = datetime.now(timezone.utc).isoformat()
-        apply_results(mastery, [{"topic_id": tid, "cognitive": cog, **v}
-                                for (tid, cog), v in agg.items()], now=now)
-        hist["mastery"] = mastery
-        profile.interaction_history = hist
-        db.flush()
+        record_and_apply(db, user.id,
+                         [{"topic_id": tid, "cognitive": cog,
+                           "detail": {"retention": True}, **v}
+                          for (tid, cog), v in agg.items()], source="review")
     return {"reviewed": len(body.results), "due": due_count(db, user.id)}
 
 
@@ -373,6 +364,9 @@ class StepResultRequest(BaseModel):
     correct: int = 0
     total: int = 0
     missed: list[str] = []               # correct answers the student failed
+    # Explicit skip (Phase H data collection): distinguishes "chose not to play"
+    # from "played and scored zero" in the stored result.
+    skipped: bool = False
 
 
 @router.post("/sessions/{session_id}/steps/{step_id}/result", response_model=dict)
@@ -394,6 +388,51 @@ async def submit_session_step(
     if nstep is None:
         return {"done": True, "session": session_dict(session)}
     return {"done": False, "step": step_dict(nstep), "session": session_dict(session)}
+
+
+# ─── Historical-figure chat (Phase H) ────────────────────────────────────────
+class HistoryTurnRequest(BaseModel):
+    text: str = ""                       # empty on the opening call → greeting
+
+
+@router.post("/sessions/{session_id}/steps/{step_id}/history-turn",
+             response_model=dict)
+async def history_chat_turn(
+    session_id: int, step_id: int, body: HistoryTurnRequest, request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+):
+    """One turn of the talk-to-history game. Turns are server-persisted on the
+    step (the client never supplies history), the persona is grounded to the
+    session's stored source, and probe answers are graded server-side."""
+    session = db.get(LearningSession, session_id)
+    if session is None or session.student_id != user.id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    step = db.get(SessionStep, step_id)
+    if step is None or step.session_id != session.id:
+        raise HTTPException(status_code=404, detail="Step not found")
+    if step.kind != "history_chat":
+        raise HTTPException(status_code=400, detail="Not a history-chat step")
+    if session.status != "active":
+        raise HTTPException(status_code=400, detail="Session is not active")
+    app_state = request.app.state
+    if not app_state.provider.llm_available():
+        raise HTTPException(status_code=503, detail="No language-model provider "
+                            "is configured; the conversation needs one.")
+    data = (step.content or {}).get("data") or {}
+    figure = data.get("figure") or {}
+    source = ((session.content or {}).get("source") or "").strip()
+    if not figure.get("name") or not source:
+        raise HTTPException(status_code=422, detail="This topic has no grounded "
+                            "historical figure to talk to.")
+    turns = await take_turn(app_state.provider.llm(), figure=figure,
+                            topic=session.topic_text, source=source,
+                            turns=data.get("turns") or [], text=body.text)
+    # Reassign (not mutate) so SQLAlchemy sees the JSONB change; resume re-serves
+    # the transcript with the step.
+    step.content = {**step.content, "data": {**data, "turns": turns}}
+    db.flush()
+    return history_state(turns)
 
 
 @router.get("/format-fit", response_model=dict)

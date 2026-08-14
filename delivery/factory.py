@@ -46,6 +46,11 @@ def _explain_back(cfg):
     return ExplainBackMode(cfg)
 
 
+def _history_chat(cfg):
+    from delivery.modes.history_chat import HistoryChatMode
+    return HistoryChatMode(cfg)
+
+
 # Add a delivery mode / game = one line here + its module. The frontend switches
 # on the DeliveryPayload; adding a game never touches the Python core (§5).
 # (Spaced-repetition review is NOT a delivery mode — it's student/due-based, not
@@ -58,6 +63,7 @@ REGISTRY: dict[str, Callable[..., DeliveryMode]] = {
     "fill_blanks": _fill_blanks,
     "sequence": _sequence,
     "explain_back": _explain_back,
+    "history_chat": _history_chat,
 }
 
 

@@ -26,6 +26,9 @@ async def lifespan(app: FastAPI):
     cfg: Config = load_config()
     configure_logging(cfg.app.log_level)
     app.state.cfg = cfg
+    # LLM usage meter persists to working_dir/usage.json (survives restarts).
+    from core.usage import METER
+    METER.configure(cfg.working_dir)
     # pool_pre_ping so /health reflects live DB reachability, not a stale pool;
     # connect_timeout so an unreachable Postgres fails fast (a clear 503) instead
     # of hanging the request — matters when the local Docker db flaps.

@@ -18,7 +18,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from db.models import LearningSession, SessionStep
-from sessions.planner import GAME_KINDS
+from sessions.planner import GAME_KINDS, cognitive_order
 
 PERF_WEIGHT = 0.6
 ENGAGE_WEIGHT = 0.4
@@ -69,11 +69,15 @@ def format_fit(db: Session, student_id: int) -> list[dict]:
 
 def personalized_order(db: Session, student_id: int, games: list[str], *,
                        rng=random) -> list[str]:
-    """Order the supported games best-fit-first once there's enough data;
-    otherwise (or on an epsilon exploration roll) return them shuffled."""
+    """Order the supported games best-fit-first once there's enough data.
+    Before that, the research default: cognitive easy→hard (Phase H — scaffolds
+    toward a high success rate instead of a random walk). An epsilon roll still
+    shuffles either way, so preference data keeps accumulating unbiased."""
     games = list(games)
-    if completed_sessions(db, student_id) < MIN_SESSIONS or rng.random() < EPSILON:
+    if rng.random() < EPSILON:
         rng.shuffle(games)
         return games
+    if completed_sessions(db, student_id) < MIN_SESSIONS:
+        return cognitive_order(games)
     stats = format_stats(db, student_id)
     return sorted(games, key=lambda g: format_score(stats.get(g)), reverse=True)

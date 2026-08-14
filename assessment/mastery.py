@@ -81,6 +81,33 @@ def gated_level(cognitive: dict) -> str:
     return level_name(best)
 
 
+def apply_placement(mastery_map: dict, results: list[dict], *, now: str) -> dict:
+    """Fold PLACEMENT results (the general-overview diagnostic) into the map.
+
+    Unlike `apply_results`, a placement sets the level outright from the ratio
+    (`mastery_for`) instead of raising it through the cognitive gates — it is an
+    initial estimate, so it may place a topic DOWN as well as up. The
+    per-cognitive tallies still accumulate, so later gated activity builds on it.
+    """
+    for r in results:
+        tid = r.get("topic_id")
+        if not tid:
+            continue
+        cog = r.get("cognitive", "recognition")
+        c, t = int(r.get("correct", 0)), int(r.get("total", 0))
+        entry = dict(mastery_map.get(tid) or {})
+        buckets = dict(entry.get("cognitive") or {})
+        b = dict(buckets.get(cog) or {"correct": 0, "total": 0})
+        b["correct"] += c
+        b["total"] += t
+        buckets[cog] = b
+        entry.update({"level": mastery_for(c, t), "correct": c, "total": t,
+                      "title": r.get("title", entry.get("title", "")),
+                      "cognitive": buckets, "at": now})
+        mastery_map[tid] = entry
+    return mastery_map
+
+
 def apply_results(mastery_map: dict, results: list[dict], *, now: str) -> dict:
     """Fold activity results into the mastery map, mutating and returning it.
 

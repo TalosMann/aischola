@@ -40,7 +40,7 @@ def _content() -> LessonContent:
 
 def test_all_requested_modes_registered():
     for key in ("text_lesson", "audio_script", "bubble_shooter", "match_word",
-                "fill_blanks", "sequence", "explain_back"):
+                "fill_blanks", "sequence", "explain_back", "history_chat"):
         assert key in REGISTRY
     assert list_modes() == MODES
 
@@ -136,6 +136,23 @@ def test_explain_back_payload_hides_the_answer_key():
     assert p.data["topic"] == "Cell Biology"
     # grading is server-side — no reference / answer must leak to the client
     assert "reference" not in p.data and "answer" not in p.data
+
+
+def test_history_chat_payload_carries_only_the_character_card():
+    c = dataclasses.replace(
+        _content(),
+        figures=[{"name": "Rosalind Franklin", "role": "Crystallographer",
+                  "avatar": "🔬"}])
+    p = _render("history_chat", c)
+    assert isinstance(p, GamePayload) and p.game == "history_chat"
+    assert p.data["figure"]["name"] == "Rosalind Franklin"
+    # conversation + grading are server-side — no source/reference in the payload
+    assert "source" not in p.data and "reference" not in p.data
+
+
+def test_history_chat_tolerates_no_figures():
+    p = _render("history_chat", _content())
+    assert isinstance(p, GamePayload) and p.data["figure"] == {}
 
 
 def test_game_modes_tolerate_missing_qa_pairs():

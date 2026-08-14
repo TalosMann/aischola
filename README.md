@@ -23,14 +23,20 @@ declines rather than invents when a question falls outside the material.
    students as an interactive **Poincaré ball** (Three.js) on *Lessons & Games*.
 3. **Students** learn via:
    - **Grounded chat** — strict, corpus-only answers with conversation memory.
-   - **Lessons & games** — text lessons, bubble shooter, match-the-word,
-     fill-in-the-blanks, synthesized on demand from the grounded answer.
+   - **Adaptive learning sessions** — a research-backed interleave (short
+     reading beats → practice after each) of text lessons, bubble shooter,
+     match-the-word, fill-in-the-blanks, put-in-order, talk-to-history
+     (converse with a figure named in the corpus — grounded, probed, graded),
+     and teach-the-AI. Reading-beat size and game cadence are **measured and
+     personalized per student**; missed items feed spaced (Leitner) review.
    - **General-overview diagnostic** — a placement test across topics that fills
      per-topic **mastery** (Not learnt → Beginner → Intermediate → Master →
      Scholar) into the student profile and colours the ball.
 4. **Assessment** — teachers author tests; the system also auto-generates
    personalized tests. Grades flow back to the teacher and into the profile,
-   which drives difficulty/adaptation.
+   which drives difficulty/adaptation. Every graded activity also lands in an
+   append-only **learning-evidence** log, so mastery is auditable and can be
+   recomputed if the mastery rules ever change.
 
 Everything is modular via **plugin surfaces** (registry + factory + conformance
 tests): RAG strategies, delivery modes/games, pedagogy strategies, and graders
@@ -127,7 +133,7 @@ migrations.
 
 ```bash
 docker compose up -d db      # must be running
-pytest -q                    # ~166 fast tests
+pytest -q                    # ~266 fast tests
 ```
 
 Live end-to-end tests that hit a real LLM are **skipped by default**; enable with
@@ -217,9 +223,11 @@ rag/          strategy ABC, two-tier router, factory/registry, strategies/
 cograg/       vendored Cog-RAG package (see cograg/VENDORED.md)
 ingestion/    file loaders (pdf/docx/pptx/html/csv/…) + background ingest service
 lessons/      topic-structure generation + on-demand content synthesis
-delivery/     delivery modes / games (text, bubble_shooter, match_word, …)
+delivery/     delivery modes / games (text, bubble_shooter, history_chat, …)
 pedagogy/     Kolb + disability-accommodation adaptation
-assessment/   test generation, grading, and the general-overview diagnostic
+assessment/   test generation, grading, diagnostic, mastery + learning evidence
+sessions/     adaptive session planner, per-student pacing, personalization,
+              spaced review, historical-figure conversations
 chat/         grounded multi-turn chat (condense + naturalize)
 db/           SQLAlchemy models + content store
 api/          FastAPI routers (auth, admin, teacher, student, chat, assessment, web)
@@ -231,8 +239,9 @@ docs/adr/     architecture decision records
 
 ## Status
 
-Backend learning loop is complete and tested (~166 fast tests, live E2E verified
-with glm-4-flash): corpus → grounded chat/lessons → games → diagnostic → mastery
-→ personalized tests → grades → profile → adaptation. Next up is **Phase 9**
-(production hardening: rate limiting, backup/restore, deployment runbook). See
-`BUILD_NOTES.md` for the phase-by-phase detail and what's next.
+Backend learning loop is complete and tested (266 fast tests, live E2E verified
+with glm-4-flash): corpus → grounded chat/lessons → adaptive sessions (paced,
+personalized, evidence-logged) → diagnostic → mastery → personalized tests →
+grades → profile → adaptation. Next up is **Phase 9** (production hardening:
+rate limiting, backup/restore, deployment runbook). See `BUILD_NOTES.md` for
+the phase-by-phase detail and what's next.

@@ -36,6 +36,8 @@ uploads/
 vdb_*.json
 kv_store_*.json
 graph_*.graphml
+# LLM usage-meter persistence (core/usage.py), same reasoning
+usage.json
 
 # ─── Local embedding-model weights (bge-m3 ~2GB, downloaded on first run) ─────
 models/

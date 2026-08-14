@@ -127,6 +127,9 @@ class LessonContent:
     # Ordered steps/events when the material is procedural/sequential (feeds the
     # Sequence/Timeline game). Empty when the topic isn't naturally ordered.
     sequence: list[str] = field(default_factory=list)
+    # Real people explicitly named in the SOURCE (feeds the historical-figure
+    # chat game): [{"name", "role", "avatar"}]. Empty when none are named.
+    figures: list[dict] = field(default_factory=list)
     sources: list[SourceRef] = field(default_factory=list)
     difficulty: str = "intermediate"
     meta: dict = field(default_factory=dict)

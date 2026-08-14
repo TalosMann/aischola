@@ -55,12 +55,18 @@ Return ONLY JSON in exactly this form:
       "answer": "<concise correct answer, ideally a term or short phrase>",
       "distractors": ["<plausible wrong option>", "<another>"]}}
   ],
-  "sequence": ["<step or event 1>", "<step 2>", "..."]
+  "sequence": ["<step or event 1>", "<step 2>", "..."],
+  "figures": [{{"name": "<a real PERSON explicitly named in the SOURCE>",
+               "role": "<their role in this material, one short phrase>",
+               "avatar": "<one fitting emoji>"}}]
 }}
 Produce 3-6 qa_pairs when the SOURCE supports it; fewer if it does not.
 Fill "sequence" ONLY if the SOURCE describes a genuine order (steps of a
 process, chronological events); list the items IN their correct order, 3-7
-items. If there is no natural order, return "sequence": []."""
+items. If there is no natural order, return "sequence": [].
+Fill "figures" ONLY with real historical people the SOURCE names explicitly
+(up to 3, most central first) — never organizations, places, or people you
+know of but the SOURCE does not name. If none, return "figures": []."""
 
 # Weak models sometimes emit almost-valid JSON (stray braces, trailing commas).
 # On a parse failure we re-ask once with this firmer instruction appended.
@@ -111,6 +117,52 @@ def _parse(raw: str) -> dict | None:
         return None
 
 
+def clean_figures(raw) -> list[dict]:
+    """Validate an LLM figures list down to [{"name","role","avatar"}], ≤3.
+    Anything malformed is dropped rather than guessed at."""
+    out = []
+    for f in (raw or [])[:3]:
+        if not isinstance(f, dict):
+            continue
+        name = str(f.get("name") or "").strip()
+        if not name:
+            continue
+        out.append({"name": name[:120], "role": str(f.get("role") or "").strip()[:160],
+                    "avatar": str(f.get("avatar") or "🏛️").strip()[:8] or "🏛️"})
+    return out
+
+
+FIGURES_PROMPT = """List the real historical PEOPLE explicitly named in the SOURCE below (about
+"{topic}"), up to 3, most central first. ONLY people the SOURCE names — never
+organizations, places, or people you know of but the SOURCE does not mention.
+
+SOURCE:
+{source}
+
+Return ONLY JSON: {{"figures": [{{"name": "...", "role": "<their role in this
+material, one short phrase>", "avatar": "<one fitting emoji>"}}]}}
+If no real person is named, return {{"figures": []}}."""
+
+
+async def extract_figures(llm, topic: str, source: str) -> list[dict] | None:
+    """Backfill path for pre-Phase-H cached content (fresh synthesis extracts
+    figures inline). [] = extracted, none found (persisted — stops re-asking);
+    None = the call failed (left unpersisted so a later session retries)."""
+    if not (source or "").strip():
+        return []
+    try:
+        raw = await llm(FIGURES_PROMPT.format(topic=topic, source=source[:8000]))
+    except Exception as e:
+        log.warning("figures.extract_failed", topic=topic,
+                    error=f"{type(e).__name__}: {e}")
+        return None
+    parsed = _parse(raw)
+    if parsed is None:
+        log.info("figures.unparseable", topic=topic)
+        return []                      # persistent parse trouble → settle on none
+    return clean_figures(parsed.get("figures"))
+
+
 class ContentSynthesizer:
     def __init__(self, llm_getter: Callable[[], Callable]):
         # llm_getter is zero-arg so the (possibly heavy) LLM builds lazily and
@@ -157,4 +209,5 @@ class ContentSynthesizer:
                     if str(s).strip()]
         return LessonContent(topic=topic, script=parsed.get("script") or source,
                              qa_pairs=qa, sequence=sequence,
+                             figures=clean_figures(parsed.get("figures")),
                              sources=query_result.sources, difficulty=difficulty)

@@ -28,6 +28,10 @@ SUBMISSION_STATUSES = ("pending", "approved", "rejected")
 CHAT_ROLES = ("user", "assistant")
 QUESTION_TYPES = ("mcq", "short_answer")
 TEST_ORIGINS = ("teacher", "generated")
+# Where a LearningEvidence row came from. VARCHAR + CHECK, so adding a surface
+# (e.g. "chat") is an ALTER, not a type migration.
+EVIDENCE_SOURCES = ("session_step", "review", "diagnostic", "test_attempt",
+                    "explain_back", "chat")
 
 
 class Base(DeclarativeBase):
@@ -156,6 +160,10 @@ class TopicContent(Base):
     script: Mapped[str] = mapped_column(Text, default="", nullable=False)
     qa_pairs: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     sequence: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    # Real people named in the source (historical-figure chat, Phase H).
+    # NULL = never extracted (pre-H row → backfilled at next session start);
+    # [] = extracted, none named.
+    figures: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     source: Mapped[str] = mapped_column(Text, default="", nullable=False)  # retrieved context
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
                                                  default=_utcnow, nullable=False)
@@ -399,3 +407,40 @@ class SessionStep(Base):
                                                  default=_utcnow, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),
                                                           nullable=True)
+
+
+# ─── Learning evidence (Phase G) ─────────────────────────────────────────────
+class LearningEvidence(Base):
+    """One immutable observation of what a student demonstrated on one topic.
+
+    The mastery map on StudentProfile.interaction_history is a derived CACHE of
+    these rows (fast to read for colouring the ball); this table is the record.
+    Append-only — never updated, never deleted while the student exists — so
+    mastery can be replayed under a changed formula and any level is auditable.
+
+    `placement` marks a ratio-based initial estimate (the general-overview
+    diagnostic), which sets a level outright rather than folding into the
+    cognitive gates; see assessment/evidence.py::rebuild_mastery.
+    """
+    __tablename__ = "learning_evidence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    topic_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    topic_title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    cognitive: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    source: Mapped[str] = mapped_column(
+        Enum(*EVIDENCE_SOURCES, name="evidence_source", native_enum=False),
+        nullable=False)
+    # Row id in the source table (session_steps / review_items / test_attempts).
+    # Not an FK: evidence outlives the activity it came from.
+    source_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    correct: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    placement: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Named misconception, when the grader could identify one (Phase G-2).
+    misconception: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    detail: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
