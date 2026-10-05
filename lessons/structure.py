@@ -92,7 +92,18 @@ async def generate_topics(llm, documents, max_chars: int = MAX_MATERIAL_CHARS) -
 
 
 def persist_topics(db: Session, corpus_id: int, topics: list[dict]) -> int:
-    """Replace the corpus's topic tree. Returns the number of nodes written."""
+    """Replace the corpus's topic tree. Returns the number of nodes written.
+
+    Refuses to touch the DB when `topics` is empty: an empty result is always
+    a generation failure (unparseable/empty LLM output), never a legitimate
+    "this corpus truly has zero topics" — a corpus with real uploaded content
+    should never land there. Without this guard, a transient failure on a
+    RE-build would silently wipe an already-good tree via the unconditional
+    delete below. Callers that want a loud failure instead of a quiet no-op
+    (e.g. a teacher-triggered rebuild) should check `generate_topics`'s result
+    themselves before calling this."""
+    if not topics:
+        return 0
     db.execute(delete(CorpusTopic).where(CorpusTopic.corpus_id == corpus_id))
     n = 0
     for i, t in enumerate(topics):

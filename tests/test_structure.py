@@ -79,6 +79,28 @@ def test_persist_and_serve_structure(client, teacher_ctx, student_ctx):
     assert remaining == 1
 
 
+def test_persist_topics_never_wipes_an_existing_tree_on_empty_result(client, teacher_ctx):
+    """Regression: a regeneration that comes back empty (unparseable/failed LLM
+    output) must be a no-op, never a destructive replace — found via a real
+    end-to-end run where a rebuild's transient LLM hiccup silently wiped an
+    already-good, hours-in-the-making topic tree down to zero."""
+    tok = teacher_ctx["token"]
+    corpus_id = client.post("/teacher/corpuses", json={"name": "Protect me"},
+                            headers=_auth(tok)).json()["id"]
+    with client.app.state.sessionmaker() as db:
+        n = persist_topics(db, corpus_id,
+                           [{"title": "Keep", "summary": "", "children": []}])
+        db.commit()
+    assert n == 1
+
+    with client.app.state.sessionmaker() as db:
+        wrote = persist_topics(db, corpus_id, [])   # the failure-mode input
+        db.commit()
+        remaining = db.query(CorpusTopic).filter_by(corpus_id=corpus_id).all()
+    assert wrote == 0
+    assert [t.title for t in remaining] == ["Keep"]      # untouched, not wiped
+
+
 def test_structure_only_includes_ready_corpuses(client, teacher_ctx, student_ctx):
     inst = student_ctx["institution_id"]
     with client.app.state.sessionmaker() as db:
@@ -126,6 +148,47 @@ def test_teacher_can_rebuild_structure_from_uploaded_files(client, teacher_ctx,
         # Now the student's Poincaré feed shows the topics under this corpus.
         body = client.get("/student/structure",
                           headers=_auth(student_ctx["token"])).json()
+        titles = {n["title"] for n in body["nodes"]}
+        assert {"Cell Structure", "Energy", "Mitochondria"} <= titles
+    finally:
+        client.app.state.provider = orig
+
+
+def test_rebuild_422_on_empty_regeneration_leaves_the_existing_tree_intact(
+        client, teacher_ctx, student_ctx):
+    """The endpoint-level counterpart to
+    test_persist_topics_never_wipes_an_existing_tree_on_empty_result: a teacher
+    re-clicking 'rebuild' into a transient LLM failure must get a clear 422,
+    and the corpus's existing topic map must still be there afterward —
+    exactly the scenario a real run hit (glm-4-flash returned unparseable
+    output on a rebuild of an already-97-topic corpus, silently zeroing it)."""
+    from pathlib import Path
+    from tests.doubles import FakeLLM, FakeProvider
+
+    tok = teacher_ctx["token"]
+    corpus_id = client.post("/teacher/corpuses", json={"name": "Flaky rebuild"},
+                            headers=_auth(tok)).json()["id"]
+    cfg = client.app.state.cfg
+    up = Path(cfg.working_dir) / "uploads" / f"corpus_{corpus_id}"
+    up.mkdir(parents=True, exist_ok=True)
+    (up / "material.txt").write_text("Cells contain mitochondria that make ATP.",
+                                     encoding="utf-8")
+
+    orig = client.app.state.provider
+    # First call: a good LLM builds the real tree.
+    client.app.state.provider = FakeProvider(llm=FakeLLM(default=STRUCTURE_JSON))
+    try:
+        r1 = client.post(f"/teacher/corpuses/{corpus_id}/structure", headers=_auth(tok))
+        assert r1.status_code == 200 and r1.json()["topics"] == 3
+
+        # Second call: the LLM flakes (unparseable output) on a rebuild attempt.
+        client.app.state.provider = FakeProvider(llm=FakeLLM(default="not json"))
+        r2 = client.post(f"/teacher/corpuses/{corpus_id}/structure", headers=_auth(tok))
+        assert r2.status_code == 422, r2.text
+        assert "untouched" in r2.json()["detail"]
+
+        # The ORIGINAL tree must still be there — not wiped by the failed rebuild.
+        body = client.get("/student/structure", headers=_auth(student_ctx["token"])).json()
         titles = {n["title"] for n in body["nodes"]}
         assert {"Cell Structure", "Energy", "Mitochondria"} <= titles
     finally:

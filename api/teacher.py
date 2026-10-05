@@ -213,6 +213,16 @@ async def build_structure(corpus_id: int, request: Request, background: Backgrou
         raise HTTPException(status_code=422,
                             detail="No readable content in the corpus's files.")
     topics = await generate_topics(request.app.state.provider.llm(), docs)
+    if not topics:
+        # Never destructively replace an existing (possibly good) topic tree
+        # with nothing just because this regeneration attempt came back empty
+        # (unparseable LLM output, a transient hiccup, etc.) — persist_topics
+        # itself refuses this too, but failing loudly here means the teacher
+        # who clicked "rebuild" gets a clear error instead of a silent no-op.
+        raise HTTPException(status_code=422,
+                            detail="Couldn't generate a topic structure from this "
+                                   "corpus's material — try again. Any existing "
+                                   "topic map was left untouched.")
     n = persist_topics(db, corpus_id, topics)
     db.commit()          # commit so the background precompute sees the topics
     background.add_task(precompute_corpus, request.app.state, corpus_id,
