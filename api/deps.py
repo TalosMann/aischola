@@ -63,3 +63,16 @@ def require_role(*roles: str):
                 detail=f"Requires role: {', '.join(roles)}")
         return user
     return dependency
+
+
+def rate_limited(*roles: str):
+    """Like require_role, plus a per-user rate-limit check (core.ratelimit) —
+    the drop-in swap for any endpoint that calls an LLM, so an abusable route
+    is one dependency change, not a bespoke check per handler."""
+    role_dep = require_role(*roles)
+
+    def dependency(user: User = Depends(role_dep), cfg: Config = Depends(get_config)) -> User:
+        from core.ratelimit import LIMITER
+        LIMITER.check(user.id, cfg.limits)
+        return user
+    return dependency

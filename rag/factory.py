@@ -24,7 +24,7 @@ def _build_no_rag(cfg: Config, *, llm_func=None, embedder=None) -> RAGStrategy:
     from rag.strategies.no_rag import NoRAGStrategy
     if llm_func is None:
         from core.llm import build_llm_func
-        llm_func = build_llm_func(cfg.llm)
+        llm_func = build_llm_func(cfg.llm, budget_usd=cfg.limits.budget_usd)
     return NoRAGStrategy(llm_func=llm_func)  # no embedder needed
 
 
@@ -62,7 +62,7 @@ def _common(cfg: Config, llm_func, embedder):
         embedder = build_embedder(cfg.embedding)
     if llm_func is None:
         from core.llm import build_llm_func
-        llm_func = build_llm_func(cfg.llm)
+        llm_func = build_llm_func(cfg.llm, budget_usd=cfg.limits.budget_usd)
     return llm_func, embedder
 
 
@@ -179,7 +179,8 @@ class StrategyProvider:
     def _llm_func(self):
         if self._llm is None:
             from core.llm import build_llm_func
-            self._llm = build_llm_func(self._cfg.llm)
+            self._llm = build_llm_func(self._cfg.llm,
+                                       budget_usd=self._cfg.limits.budget_usd)
         return self._llm
 
     def _embedder_func(self):

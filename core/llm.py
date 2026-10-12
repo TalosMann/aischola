@@ -84,8 +84,15 @@ def _record_usage(model, usage) -> None:
         pass
 
 
-def _make_provider_complete(provider):
-    """Build a completion fn from a LLMProviderConfig."""
+class BudgetExceededError(RuntimeError):
+    """The configured LLM spend cap (limits.budget_usd) has been reached."""
+
+
+def _make_provider_complete(provider, budget_usd: float = 0.0):
+    """Build a completion fn from a LLMProviderConfig. `budget_usd` (0 =
+    disabled) is checked against core.usage.METER right before every REAL call
+    — the one choke point every RAG strategy/chat/lesson/assessment path routes
+    through, so the cap applies everywhere without each caller checking it."""
     from openai import AsyncOpenAI
     api_key = os.environ.get(provider.api_key_env, "") if provider.api_key_env else "local"
     client = AsyncOpenAI(base_url=provider.base_url, api_key=api_key or "local")
@@ -103,7 +110,15 @@ def _make_provider_complete(provider):
             h = _args_hash(model, messages)
             cached = await hashing_kv.get_by_id(h)
             if cached is not None:
-                return cached["return"]
+                return cached["return"]        # a cache hit costs nothing — never budget-checked
+        if budget_usd > 0:
+            from core.usage import METER
+            if METER.over_budget(budget_usd):
+                log.warning("llm.budget_exceeded", model=model, budget_usd=budget_usd)
+                raise BudgetExceededError(
+                    f"The configured LLM budget (${budget_usd:.2f} since the last "
+                    "usage reset) has been reached. Raise limits.budget_usd or "
+                    "POST /admin/usage/reset to continue.")
         try:
             resp = await _create_with_retry(client, model=model, messages=messages, **kwargs)
             text = resp.choices[0].message.content
@@ -159,8 +174,10 @@ def llm_available(cfg) -> bool:
     return available_provider(cfg) is not None
 
 
-def build_llm_func(cfg):
-    """Auto-select an LLM provider from the config.yaml fallback chain (§4)."""
+def build_llm_func(cfg, budget_usd: float = 0.0):
+    """Auto-select an LLM provider from the config.yaml fallback chain (§4).
+    `budget_usd` (0 = disabled, the default so existing callers are unaffected)
+    is enforced on every real call — see BudgetExceededError."""
     p = available_provider(cfg)
     if p is None:
         log.error("llm.no_provider_available",
@@ -171,4 +188,4 @@ def build_llm_func(cfg):
             "ZHIPU_API_KEY or run a local OpenAI-compatible server.")
     log.info("llm.provider_selected", provider=p.name, base_url=p.base_url,
              model=p.model, local=not p.api_key_env)
-    return _make_provider_complete(p)
+    return _make_provider_complete(p, budget_usd=budget_usd)

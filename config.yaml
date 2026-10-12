@@ -57,3 +57,11 @@ auth:
   jwt_secret: ${JWT_SECRET:dev-only-secret-0000000000000000-change-in-production}
   jwt_algorithm: HS256
   access_token_minutes: 480    # 8h — comfortable session for dev/testing
+
+# Abuse/cost guardrails (Phase I). Every field is 0 = disabled, so these are
+# opt-in — set real values before a real pilot, especially budget_usd.
+limits:
+  llm_requests_per_window: 20  # per user, per window_seconds, on LLM-backed routes
+  window_seconds: 300
+  upload_max_mb: 25
+  budget_usd: 0                # e.g. 20 for a $20 cap since the last /admin/usage/reset

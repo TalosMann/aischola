@@ -80,6 +80,14 @@ class UsageMeter:
                 "note": "cache hits are not counted (never hit the LLM); rates are "
                         "deepseek-chat defaults — pass real rates to adjust."}
 
+    def over_budget(self, budget_usd: float) -> bool:
+        """True once estimated spend since the last reset reaches budget_usd.
+        0 (or negative) disables the cap — the same estimate /admin/usage shows,
+        so a teacher watching that page sees exactly why calls started failing."""
+        if budget_usd <= 0:
+            return False
+        return self.snapshot()["estimated_usd"] >= budget_usd
+
     def reset(self) -> None:
         with self._lock:
             self._by_model = {}

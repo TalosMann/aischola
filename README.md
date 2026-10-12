@@ -122,6 +122,9 @@ Then in the browser:
 - **`config.yaml`** (committed, no secrets) — selects the plugin surfaces:
   `rag.strategy` (`cograg_safe` default), `delivery.default_mode`,
   `pedagogy.strategy`, `embedding.*`, and the LLM provider chain.
+  - `limits.*` — abuse/cost guardrails (rate limiting, upload size cap, LLM
+    spend cap). Every field is 0 = disabled; set real values before a real
+    pilot, especially `budget_usd`. See BUILD_NOTES Phase I.
 
 ---
 
@@ -133,7 +136,7 @@ migrations.
 
 ```bash
 docker compose up -d db      # must be running
-pytest -q                    # ~266 fast tests
+pytest -q                    # ~284 fast tests
 ```
 
 Live end-to-end tests that hit a real LLM are **skipped by default**; enable with
@@ -239,9 +242,11 @@ docs/adr/     architecture decision records
 
 ## Status
 
-Backend learning loop is complete and tested (266 fast tests, live E2E verified
+Backend learning loop is complete and tested (284 fast tests, live E2E verified
 with glm-4-flash): corpus → grounded chat/lessons → adaptive sessions (paced,
 personalized, evidence-logged) → diagnostic → mastery → personalized tests →
-grades → profile → adaptation. Next up is **Phase 9** (production hardening:
-rate limiting, backup/restore, deployment runbook). See `BUILD_NOTES.md` for
-the phase-by-phase detail and what's next.
+grades → profile → adaptation. Rate limiting, upload caps, and an LLM spend
+cap are in (Phase I). Still needed before a real pilot: content-safety
+moderation on the chat surfaces, backup/restore, accessibility/FERPA-COPPA
+compliance work, and a deployment runbook. See `BUILD_NOTES.md` for the
+phase-by-phase detail and what's next.

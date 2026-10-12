@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.deps import get_config, get_db, require_role
+from api.deps import get_config, get_db, rate_limited, require_role
 from assessment.service import (create_teacher_test, generate_personalized_test,
                                questions_of, submit_attempt, visible_test)
 from core.config import Config
@@ -124,7 +124,7 @@ def test_results(test_id: int, db: Session = Depends(get_db),
 @router.post("/student/tests/generate", response_model=TestForTaking)
 async def generate_test(body: GenerateIn, request: Request,
                         db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-                        user: User = Depends(require_role(*_LEARNER))):
+                        user: User = Depends(rate_limited(*_LEARNER))):
     if body.strategy and body.strategy not in REGISTRY:
         raise HTTPException(status_code=400, detail=f"Unknown strategy '{body.strategy}'")
     test = await generate_personalized_test(
@@ -162,7 +162,7 @@ def get_test(test_id: int, db: Session = Depends(get_db),
 @router.post("/student/tests/{test_id}/attempt", response_model=AttemptResult)
 async def take_test(test_id: int, body: AttemptIn, request: Request,
                     db: Session = Depends(get_db),
-                    user: User = Depends(require_role(*_LEARNER))):
+                    user: User = Depends(rate_limited(*_LEARNER))):
     test = visible_test(db, test_id, user)
     if test is None:
         raise HTTPException(status_code=404, detail="Test not found")

@@ -39,6 +39,13 @@ def client(test_database):
     from api.app import app
     # Context manager triggers lifespan (config load, engine, sessionmaker).
     with TestClient(app) as c:
+        # student_ctx/teacher_ctx are session-scoped (one shared user for the
+        # whole suite), so hundreds of tests can legitimately hit an LLM-backed
+        # route for the SAME user within the same wall-clock window — traffic
+        # the production rate-limit default was never meant to survive. Off by
+        # default here; tests exercising the limiter itself (test_limits.py)
+        # opt back in locally and restore it in their own teardown.
+        c.app.state.cfg.limits.llm_requests_per_window = 0
         yield c
 
 

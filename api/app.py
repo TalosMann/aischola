@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from core.config import Config, load_config
+from core.llm import BudgetExceededError
 from core.logging import configure_logging, get_logger
 
 log = get_logger("schola.api")
@@ -98,6 +99,13 @@ async def request_id_middleware(request: Request, call_next) -> Response:
     response.headers["X-Request-ID"] = request_id
     log.info("request.end", status_code=response.status_code)
     return response
+
+
+@app.exception_handler(BudgetExceededError)
+async def budget_exceeded_handler(request: Request, exc: BudgetExceededError):
+    # Caught here (ExceptionMiddleware, inside request_id_middleware) so it
+    # gets a clean 503 instead of falling through to the generic 500 handler.
+    return JSONResponse({"detail": str(exc)}, status_code=503)
 
 
 @app.get("/health")

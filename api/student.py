@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from api.deps import get_config, get_db, require_role
+from api.deps import get_config, get_db, rate_limited, require_role
 from core.config import Config
 from core.logging import get_logger
 from sqlalchemy import select
@@ -70,7 +70,7 @@ def _rows(sources: list[SourceRef]) -> list[SourceRow]:
 async def query_classroom(
     body: QueryRequest, request: Request,
     db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+    user: User = Depends(rate_limited("student", "teacher", "institution_admin")),
 ):
     if user.institution_id is None:
         raise HTTPException(status_code=400, detail="User has no institution")
@@ -123,7 +123,7 @@ class LessonResponse(BaseModel):
 async def request_lesson(
     body: LessonRequest, request: Request,
     db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+    user: User = Depends(rate_limited("student", "teacher", "institution_admin")),
 ):
     if user.institution_id is None:
         raise HTTPException(status_code=400, detail="User has no institution")
@@ -178,7 +178,7 @@ class DiagnosticResponse(BaseModel):
 @router.post("/diagnostic", response_model=DiagnosticResponse)
 async def start_diagnostic(
     request: Request, db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+    user: User = Depends(rate_limited("student", "teacher", "institution_admin")),
 ):
     """Build a placement test across the corpus's fundamental topics. Runs LLM
     generation per topic, so it can take a little while."""
@@ -241,7 +241,7 @@ class ExplainGradeRequest(BaseModel):
 @router.post("/explain/grade", response_model=dict)
 async def explain_grade(
     body: ExplainGradeRequest, request: Request, cfg: Config = Depends(get_config),
-    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+    user: User = Depends(rate_limited("student", "teacher", "institution_admin")),
 ):
     if user.institution_id is None:
         raise HTTPException(status_code=400, detail="User has no institution")
@@ -334,7 +334,7 @@ class SessionStartRequest(BaseModel):
 async def start_learning_session(
     body: SessionStartRequest, request: Request, cfg: Config = Depends(get_config),
     db: Session = Depends(get_db),
-    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+    user: User = Depends(rate_limited("student", "teacher", "institution_admin")),
 ):
     if user.institution_id is None:
         raise HTTPException(status_code=400, detail="User has no institution")
@@ -373,7 +373,7 @@ class StepResultRequest(BaseModel):
 async def submit_session_step(
     session_id: int, step_id: int, body: StepResultRequest, request: Request,
     cfg: Config = Depends(get_config), db: Session = Depends(get_db),
-    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+    user: User = Depends(rate_limited("student", "teacher", "institution_admin")),
 ):
     session = db.get(LearningSession, session_id)
     if session is None or session.student_id != user.id:
@@ -400,7 +400,7 @@ class HistoryTurnRequest(BaseModel):
 async def history_chat_turn(
     session_id: int, step_id: int, body: HistoryTurnRequest, request: Request,
     db: Session = Depends(get_db),
-    user: User = Depends(require_role("student", "teacher", "institution_admin")),
+    user: User = Depends(rate_limited("student", "teacher", "institution_admin")),
 ):
     """One turn of the talk-to-history game. Turns are server-persisted on the
     step (the client never supplies history), the persona is grounded to the

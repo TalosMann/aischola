@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from api.deps import get_config, get_db, require_role
+from api.deps import get_config, get_db, rate_limited, require_role
 from core.config import Config
 from core.logging import get_logger
 from db.models import Corpus, CorpusDocument, User
@@ -101,13 +101,35 @@ def get_corpus(corpus_id: int, db: Session = Depends(get_db),
     return _corpus_resp(db, _own_corpus(db, corpus_id, user))
 
 
+async def _read_bounded(file: UploadFile, max_mb: int) -> bytes:
+    """Read an upload in chunks, aborting the moment it exceeds max_mb —
+    never buffers more than one chunk past the limit, so a hostile Content-
+    Length (or none at all, e.g. chunked transfer-encoding) can't force an
+    unbounded read into memory. 0 disables the cap."""
+    if max_mb <= 0:
+        return await file.read()
+    limit = max_mb * 1024 * 1024
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status_code=413,
+                                detail=f"File too large — max {max_mb} MB.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/corpuses/{corpus_id}/documents", response_model=UploadResponse,
              status_code=202)
 async def upload_document(
     corpus_id: int, request: Request, background: BackgroundTasks,
     file: UploadFile = File(...), category: str = Form("general"),
     db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-    user: User = Depends(require_role("teacher", "institution_admin")),
+    user: User = Depends(rate_limited("teacher", "institution_admin")),
 ):
     corpus = _own_corpus(db, corpus_id, user)
 
@@ -133,13 +155,22 @@ async def upload_document(
                    "DEEPSEEK_API_KEY, or SILICONFLOW_API_KEY) in the server "
                    "environment and restart, then upload again.")
 
+    # Fast rejection when the client sends an honest Content-Length; the
+    # chunked read below is the real guard (a missing/spoofed header still
+    # can't force an unbounded read).
+    declared = request.headers.get("content-length")
+    if (cfg.limits.upload_max_mb > 0 and declared
+            and int(declared) > cfg.limits.upload_max_mb * 1024 * 1024):
+        raise HTTPException(status_code=413,
+                            detail=f"File too large — max {cfg.limits.upload_max_mb} MB.")
+
     # Persist the upload under the instance working dir; basename only (no
     # path traversal from the client-supplied filename).
     safe_name = os.path.basename(file.filename or "upload") or "upload"
     dest_dir = Path(cfg.working_dir) / "uploads" / f"corpus_{corpus_id}"
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / safe_name
-    dest.write_bytes(await file.read())
+    dest.write_bytes(await _read_bounded(file, cfg.limits.upload_max_mb))
 
     corpus.status = "indexing"
     db.flush()
@@ -160,7 +191,7 @@ async def upload_document(
 async def reindex_corpus(
     corpus_id: int, request: Request, background: BackgroundTasks,
     db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-    user: User = Depends(require_role("teacher", "institution_admin")),
+    user: User = Depends(rate_limited("teacher", "institution_admin")),
 ):
     """Re-run indexing over the corpus's already-uploaded files (no re-upload).
     Resumes cheaply — the persistent LLM cache means every extraction call from
@@ -192,7 +223,7 @@ class StructureBuildResponse(BaseModel):
 @router.post("/corpuses/{corpus_id}/structure", response_model=StructureBuildResponse)
 async def build_structure(corpus_id: int, request: Request, background: BackgroundTasks,
                           db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-                          user: User = Depends(require_role("teacher", "institution_admin"))):
+                          user: User = Depends(rate_limited("teacher", "institution_admin"))):
     """(Re)build the lesson structure (Poincaré topic map) for an existing
     corpus from its uploaded files — no re-index needed. Handy for corpuses
     uploaded before structure generation existed, or to regenerate. After the

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.deps import get_config, get_db, require_role
+from api.deps import get_config, get_db, rate_limited, require_role
 from chat.service import (create_conversation, get_owned_conversation, history,
                           resolve_chat_strategy,
                          post_message)
@@ -75,7 +75,7 @@ def _msgs_out(msgs) -> list[MessageOut]:
 @router.post("", response_model=TurnResponse | ConversationSummary)
 async def start(body: StartRequest, request: Request,
                 db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-                user: User = Depends(require_role(*_LEARNER_ROLES))):
+                user: User = Depends(rate_limited(*_LEARNER_ROLES))):
     if user.institution_id is None:
         raise HTTPException(status_code=400, detail="User has no institution")
     # Default (Phase F): use the configured graph strategy only once a corpus's
@@ -95,7 +95,7 @@ async def start(body: StartRequest, request: Request,
 @router.post("/{conversation_id}/messages", response_model=TurnResponse)
 async def send_message(conversation_id: int, body: MessageRequest, request: Request,
                        db: Session = Depends(get_db), cfg: Config = Depends(get_config),
-                       user: User = Depends(require_role(*_LEARNER_ROLES))):
+                       user: User = Depends(rate_limited(*_LEARNER_ROLES))):
     conv = get_owned_conversation(db, conversation_id, user)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")

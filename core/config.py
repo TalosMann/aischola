@@ -99,6 +99,23 @@ class AuthConfig:
 
 
 @dataclass
+class LimitsConfig:
+    """Abuse/cost guardrails (Phase I) — every field is opt-out via 0, so an
+    existing deployment that hasn't set these keeps today's unlimited behavior
+    until it deliberately turns a limit on."""
+    # Per-user requests to an LLM-backed endpoint per window; 0 disables.
+    llm_requests_per_window: int = 20
+    window_seconds: int = 300
+    # Hard cap on upload size; 0 disables.
+    upload_max_mb: int = 25
+    # Cumulative estimated spend (core.usage.UsageMeter, same estimate
+    # /admin/usage reports) since the last reset before new LLM calls are
+    # refused; 0 disables. Not a calendar-day cap — it tracks the same
+    # since-last-reset window /admin/usage already shows.
+    budget_usd: float = 0.0
+
+
+@dataclass
 class Config:
     app: AppConfig = field(default_factory=AppConfig)
     store: StoreConfig = field(default_factory=StoreConfig)
@@ -108,6 +125,7 @@ class Config:
     embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
+    limits: LimitsConfig = field(default_factory=LimitsConfig)
     # Runtime working dir: vendored RAG engine index files + uploaded corpus
     # files live here (the strategies use file storage, not Postgres — §5's
     # Postgres-only applies to the shared content layer, Phase 2 note).
@@ -154,6 +172,7 @@ def load_config(path: str | Path | None = None) -> Config:
         embedding=EmbeddingConfig(**raw.get("embedding", {})),
         llm=LLMConfig(providers=providers),
         auth=AuthConfig(**raw.get("auth", {})),
+        limits=LimitsConfig(**raw.get("limits", {})),
         working_dir=str((p.parent / str(raw.get("working_dir", "./schola_runtime"))
                          .lstrip("./")).resolve()),
     )

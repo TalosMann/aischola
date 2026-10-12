@@ -987,3 +987,60 @@ new revisions. One shadowing bug surfaced by the run (endpoint `get_mastery`
 recursing into itself instead of the evidence helper) fixed on the spot.
 **Run `alembic upgrade head` on existing DBs** (adds `learning_evidence` +
 `topic_content.figures`).
+
+## Phase I — Abuse/cost guardrails: rate limiting, upload caps, LLM budget (2026-09-29)
+
+Following the pre-pilot gap review: the backend had no defense against a
+single account (or a broken client stuck retrying) running up LLM API costs or
+crashing the server with an oversized upload. Three guardrails, all opt-in via
+a new `limits:` config section (every field 0 = disabled, so an existing
+deployment keeps today's unlimited behavior until it sets real values):
+
+- **Per-user rate limiting** (`core/ratelimit.py`): an in-memory fixed-window
+  counter, deliberately keyed by user id, NOT IP — a school sits behind a
+  shared campus NAT, so IP-keying would punish a whole classroom for one
+  student. `api/deps.rate_limited(*roles)` is a drop-in swap for
+  `require_role(*roles)`; applied to every LLM-backed route: chat (both),
+  student query/lesson/diagnostic/explain-grade/sessions-start/session-step-
+  result/history-turn, assessment generate/attempt, and teacher document-
+  upload/reindex/structure-build. Single-process/in-memory by design, same
+  scope as `core.usage.UsageMeter` — a multi-instance deployment needs a
+  shared store (Redis) instead; noted rather than pretended away.
+- **Upload size cap** (`api/teacher.py`): `upload_document` previously did
+  `dest.write_bytes(await file.read())` with NO limit — an unbounded read into
+  memory. Now checks `Content-Length` for fast rejection, and unconditionally
+  streams the read in 1MB chunks via `_read_bounded`, aborting the moment the
+  cap is crossed — so a missing/spoofed Content-Length (or chunked transfer
+  encoding) still can't force an unbounded read.
+- **LLM cost circuit breaker** (`core/llm.py`): `BudgetExceededError`, checked
+  inside `_make_provider_complete`'s `_complete` — the ONE choke point every
+  RAG strategy/chat/lesson/assessment path already routes through, so the cap
+  applies everywhere without each caller adding its own check. Checked AFTER
+  the cache-hit early-return (a cache hit costs nothing and must never be
+  budget-blocked), BEFORE the real API call. Threaded through
+  `build_llm_func(cfg, budget_usd=...)` (new optional kwarg, default 0 —
+  existing call sites/live tests unaffected) from `cfg.limits.budget_usd` at
+  the three `rag/factory.py` construction sites. `UsageMeter.over_budget()`
+  reuses the exact estimate `/admin/usage` already reports — the same number
+  a teacher watching that page would see. Caught centrally in `api/app.py` via
+  `@app.exception_handler(BudgetExceededError)` → clean 503, rather than
+  threading HTTP concerns through every internal call site.
+
+**A real test-architecture conflict surfaced and got fixed properly, not
+patched around:** `student_ctx`/`teacher_ctx` are session-scoped shared users
+(one account for the whole suite, conftest.py). With the new 20-per-5-minute
+production default live, the full suite's ~280 tests hitting LLM-backed routes
+for the SAME shared user inside one ~15-second run blew through it, failing
+unrelated tests (`test_lesson.py`) with spurious 429s. Fix: the `client`
+fixture now disables rate limiting by default for the whole suite (production
+traffic patterns aren't what a shared synthetic test user represents); the
+tests that exercise the limiter itself (`test_limits.py`) opt back in locally
+via their own fixture and restore it in teardown.
+
+### Exit evidence
+**Full suite 284 passed / 7 skipped** (up from 266 — 18 new tests: pure
+coverage for the limiter, the budget check, and the circuit breaker itself
+with the real API client mocked out; client-level tests proving the actual
+429/413 wiring through live routes, including per-user isolation and the
+disabled-by-default paths). No migration needed — this phase is config +
+in-memory state only.
