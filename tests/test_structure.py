@@ -43,6 +43,25 @@ def test_generate_topics_empty_material():
     assert topics == []
 
 
+def test_generate_topics_samples_every_document_not_just_the_first(monkeypatch):
+    """Regression: a plain concatenate-until-cutoff would silently drop every
+    document past whichever ones fill max_chars first. For a real multi-file
+    course corpus, file order (alphabetical, from load_corpus) routinely does
+    NOT match lecture/week order, so a greedy cutoff could build the whole
+    topic map from the wrong end of the course. Each document must contribute
+    SOMETHING to the material the LLM sees, regardless of total document count
+    or a small max_chars budget."""
+    import lessons.structure as structure_mod
+    monkeypatch.setattr(structure_mod, "MAX_MATERIAL_CHARS", 100)
+    llm = FakeLLM(default=STRUCTURE_JSON)
+    docs = [Document(content=f"UNIQUE_MARKER_{i} " + "filler " * 50)
+           for i in range(10)]
+    asyncio.run(generate_topics(llm, docs, max_chars=100))
+    sent = llm.calls[0]
+    missing = [i for i in range(10) if f"UNIQUE_MARKER_{i}" not in sent]
+    assert missing == [], f"documents {missing} never made it into the prompt"
+
+
 # ── persistence + endpoint ───────────────────────────────────────────────────
 
 def test_persist_and_serve_structure(client, teacher_ctx, student_ctx):

@@ -82,6 +82,70 @@ def test_load_pdf(tmp_path):
     assert "document(s)" in corpus_summary(docs)
 
 
+def _write_image_only_pdf(path):
+    """A PDF page with ZERO text layer — just an embedded image, mirroring the
+    real-world case this exists for: lecture slides exported as flat images
+    (e.g. from a screen-recorded presentation) rather than from the original
+    deck. fpdf2's .image() with no .cell()/.multi_cell() call produces exactly
+    this: pdfplumber's extract_text() returns ''."""
+    from fpdf import FPDF
+    from PIL import Image
+    img_path = str(path).replace(".pdf", "_src.png")
+    Image.new("RGB", (200, 100), color="white").save(img_path)
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.image(img_path, x=10, y=10, w=100)
+    pdf.output(str(path))
+
+
+def test_load_pdf_with_no_text_layer_falls_back_to_ocr(tmp_path, monkeypatch):
+    """pdfplumber gets nothing from an image-only page → ingestion.ocr.ocr_image
+    is tried instead. Faked here (no real model/network) — real-OCR quality is
+    a separate, manual concern, not something the fast suite should depend on."""
+    import ingestion.ocr as ocr_mod
+
+    def fake_ocr(image_bytes: bytes) -> str:
+        assert isinstance(image_bytes, bytes) and image_bytes
+        return "Slide 1: Reinforcement Learning overview."
+
+    monkeypatch.setattr(ocr_mod, "ocr_image", fake_ocr)
+    p = tmp_path / "slides.pdf"
+    _write_image_only_pdf(p)
+    docs = load_corpus(str(p))
+    assert len(docs) == 1
+    assert "Reinforcement Learning overview" in docs[0].content
+
+
+def test_ocr_fallback_failure_stays_graceful(tmp_path, monkeypatch):
+    """OCR itself failing (bad render, model error, whatever) must degrade to
+    the pre-OCR behavior — empty content, no crash — never take down ingestion
+    of the other files in a batch upload."""
+    import ingestion.ocr as ocr_mod
+
+    def broken_ocr(image_bytes: bytes) -> str:
+        raise RuntimeError("model not loaded")
+
+    monkeypatch.setattr(ocr_mod, "ocr_image", broken_ocr)
+    p = tmp_path / "slides.pdf"
+    _write_image_only_pdf(p)
+    assert load_corpus(str(p)) == []
+
+
+def test_text_layer_pdf_never_invokes_ocr(tmp_path, monkeypatch):
+    """A normal, already-text-bearing PDF must not pay any OCR cost at all —
+    the fallback only triggers below the near-empty threshold."""
+    import ingestion.ocr as ocr_mod
+
+    def must_not_be_called(image_bytes: bytes) -> str:
+        raise AssertionError("ocr_image should not run when a real text layer exists")
+
+    monkeypatch.setattr(ocr_mod, "ocr_image", must_not_be_called)
+    p = tmp_path / "doc.pdf"
+    _write_pdf(p, PDF_TEXT)
+    docs = load_corpus(str(p))
+    assert "Meridian Conservatory" in docs[0].content
+
+
 def test_load_docx(tmp_path):
     import docx
     d = docx.Document()

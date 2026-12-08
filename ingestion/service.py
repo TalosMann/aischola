@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-
-from sqlalchemy import select
+from pathlib import Path
 
 from core.logging import get_logger
 from core.types import inst_ns
-from db.models import Corpus, CorpusDocument
+from db.models import Corpus, CorpusDocument, CorpusStrategyBuild
 from ingestion.loader import load_corpus
 
 log = get_logger("schola.ingestion.service")
@@ -133,3 +132,55 @@ def _fail(sessionmaker, corpus_id, *, reason):
         # a dedicated column is out of §7 scope, so the reason lives in the log.
         db.commit()
     log.warning("ingestion.marked_failed", corpus_id=corpus_id, reason=reason)
+
+
+# ── extra strategy indices for an experiment (Phase J) ───────────────────────
+
+def build_extra_strategy_indices(app_state, corpus_id: int, institution_id: int,
+                                 strategies: list[str]) -> None:
+    """BackgroundTask target (sync), mirrors run_ingestion's shape. Builds each
+    of `strategies` against the corpus's ALREADY-uploaded files — no re-upload,
+    no change to the corpus's own primary rag_strategy/graph_status. Scheduled
+    from experiments/service.py::create_experiment via api/experiments.py."""
+    asyncio.run(_build_extra(app_state, corpus_id, institution_id, strategies))
+
+
+async def _build_extra(app_state, corpus_id, institution_id, strategies) -> None:
+    sessionmaker, provider, cfg = (app_state.sessionmaker, app_state.provider,
+                                   app_state.cfg)
+    namespace = inst_ns(institution_id)
+    uploads = Path(cfg.working_dir) / "uploads" / f"corpus_{corpus_id}"
+    docs = load_corpus(str(uploads))
+    for key in strategies:
+        if not docs:
+            _set_build_status(sessionmaker, corpus_id, key, "failed")
+            continue
+        _set_build_status(sessionmaker, corpus_id, key, "building")
+        try:
+            gres = await provider.get(key).index(namespace, docs)
+            _set_build_status(sessionmaker, corpus_id, key, "ready")
+            log.info("ingestion.extra_strategy_ready", corpus_id=corpus_id,
+                     strategy=key, chunks=gres.chunks)
+        except Exception as e:
+            _set_build_status(sessionmaker, corpus_id, key, "failed")
+            log.warning("ingestion.extra_strategy_failed", corpus_id=corpus_id,
+                       strategy=key, error=f"{type(e).__name__}: {e}")
+
+    from experiments.service import maybe_activate_experiments
+    with sessionmaker() as db:
+        maybe_activate_experiments(db, corpus_id)
+        db.commit()
+
+
+def _set_build_status(sessionmaker, corpus_id: int, strategy: str, status: str) -> None:
+    with sessionmaker() as db:
+        row = db.query(CorpusStrategyBuild).filter_by(
+            corpus_id=corpus_id, strategy=strategy).one_or_none()
+        if row is None:
+            row = CorpusStrategyBuild(corpus_id=corpus_id, strategy=strategy,
+                                      status=status)
+            db.add(row)
+        else:
+            row.status = status
+            row.updated_at = datetime.now(timezone.utc)
+        db.commit()

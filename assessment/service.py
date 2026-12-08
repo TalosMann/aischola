@@ -33,9 +33,20 @@ def create_teacher_test(db: Session, teacher: User, *, title: str,
 
 async def generate_personalized_test(app_state, cfg: Config, db: Session, *,
                                      student: User, topic: str,
+                                     topic_id: str | None = None,
                                      num_questions: int = 5,
                                      strategy_key: str | None = None) -> Test | None:
     key = strategy_key or cfg.rag.strategy
+    # Phase J: same override as sessions/service.py::start_session — an active
+    # experiment on this topic wins over both the caller's strategy_key and the
+    # config default, so a generated test can't leak outside the student's
+    # assigned arm.
+    if topic_id:
+        from experiments.assignment import resolve_strategy_for_topic
+        resolved = resolve_strategy_for_topic(db, student_id=student.id,
+                                              topic_id=topic_id)
+        if resolved:
+            key = resolved
     profile = db.get(StudentProfile, student.id)
     difficulty = difficulty_for(profile.interaction_history if profile else {})
 

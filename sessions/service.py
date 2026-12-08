@@ -93,6 +93,14 @@ async def start_session(app_state, cfg: Config, db: Session, *, user,
     # Lessons/sessions serve from the fast VECTOR tier (Phase F) — always built
     # first (ready in minutes) while any graph strategy builds in the background.
     key = strategy_key or "vector"
+    # Phase J: an active experiment on this topic's corpus overrides BOTH the
+    # client-supplied strategy and the vector default — a student can't opt out
+    # of their assigned arm by passing a different `strategy`, which matters
+    # for blinding as much as for the experiment's own data integrity.
+    from experiments.assignment import resolve_strategy_for_topic
+    resolved = resolve_strategy_for_topic(db, student_id=user.id, topic_id=topic_id)
+    if resolved:
+        key = resolved
     prof = db.get(StudentProfile, user.id)
     level = (prof.education_level if prof else "high_school") or "high_school"
 

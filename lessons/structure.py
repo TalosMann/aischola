@@ -18,7 +18,7 @@ from db.models import CorpusTopic
 
 log = get_logger("schola.structure")
 
-MAX_MATERIAL_CHARS = 12000
+MAX_MATERIAL_CHARS = 40000
 
 STRUCTURE_PROMPT = """You are organizing course material into a learning structure for students.
 Analyze the MATERIAL and produce a tree of topics.
@@ -75,12 +75,25 @@ def _clean(topics_raw: list) -> list[dict]:
 
 
 async def generate_topics(llm, documents, max_chars: int = MAX_MATERIAL_CHARS) -> list[dict]:
-    material = ""
-    for d in documents:
-        material += (d.content or "") + "\n\n"
-        if len(material) >= max_chars:
-            break
-    material = material[:max_chars].strip()
+    """Builds the MATERIAL the LLM sees from a PROPORTIONAL slice of every
+    document, not a greedy concatenate-until-cutoff. A straight concat would
+    silently drop every document past whichever ones fill the budget first —
+    for a real multi-file course corpus, `load_corpus`'s alphabetical file
+    order rarely matches lecture/week order (e.g. "L10_..." sorts before
+    "Lecture1_..."), so a greedy cutoff could build the whole topic map from
+    the wrong end of the course and never see the rest. Each document still
+    keeps its own self-identifying header (every real slide deck here opens
+    with its own "Week N: ..." title), so the LLM can still reorder
+    chronologically per the prompt even when fed out of file order."""
+    if not documents:
+        return []
+    # per_doc's floor deliberately can push the total over max_chars when
+    # there are many documents — a final blanket `[:max_chars]` truncation
+    # would undo that floor and silently re-introduce the dropped-document
+    # bug for exactly the many-small-documents case the floor exists for. A
+    # soft budget that guarantees coverage beats a hard one that doesn't.
+    per_doc = max(max_chars // len(documents), 400)
+    material = "\n\n".join((d.content or "")[:per_doc] for d in documents).strip()
     if not material:
         return []
     prompt = STRUCTURE_PROMPT.format(material=material)

@@ -1044,3 +1044,193 @@ with the real API client mocked out; client-level tests proving the actual
 429/413 wiring through live routes, including per-user isolation and the
 disabled-by-default paths). No migration needed — this phase is config +
 in-memory state only.
+
+## Phase J — RAG-strategy learning-outcomes experiments (2026-10-23)
+
+The eval-metrics gap from the earlier gap review: a randomized, within-subject
+experiment comparing `vector`/`cograg_safe`/`hyperrag`/`no_rag` (deliberately
+including the ungrounded baseline as a control) on *identical* corpus content,
+measuring actual learning gain rather than retrieval-quality proxies.
+
+**Design** (resolved before building, see chat): randomized **per topic**, not
+per student — each student rotates through every arm across different topics
+of ONE corpus, which gets far more statistical power from the same student
+count than a per-student cohort split, and is invisible to the student since
+RAG strategy changes grounding quality, not conversational style. **One
+corpus, multiple indices** — not parallel corpora — specifically because topic
+maps are LLM-generated per corpus and aren't deterministic across separate
+corpora; sharing one `topic_id` space is what makes every outcome measure a
+plain `GROUP BY arm` instead of a fragile cross-corpus topic-matching problem.
+
+### Data model
+Three new tables (`db/models.py`, migration `c1d9e4f2a8b6`): `Experiment`
+(corpus_id, immutable `arms` list, status), `ExperimentAssignment` (the
+`(experiment_id, student_id, topic_id)` → `arm` stability guarantee — unique
+constraint + lookup-or-create), `CorpusStrategyBuild` (tracks EXTRA strategy
+indices an experiment needs beyond the corpus's own single
+`rag_strategy`/`graph_status`, which stay completely untouched). Additive
+nullable columns on `Test`/`TestQuestion` for pre/post tagging. **Deliberately
+not touched: `LearningEvidence`** — its `topic_id` already matches
+`ExperimentAssignment`'s string form, so every outcome measure joins at
+analysis time with no schema change and no retroactive tagging of pre-
+experiment history.
+
+### What was verified before building (not assumed)
+Retrieval was ALREADY strategy-polymorphic end-to-end —
+`lessons/content.py::get_content`, `sessions/service.py::start_session`,
+`assessment/generation.py::generate_questions` all already take a
+`strategy_key`, and `TopicContent` was already cached per
+`(topic_id, level, strategy)`. The only real gaps were building more than one
+graph index per corpus, a stable assignment layer, and tying outcomes back to
+the assigned arm — confirmed via direct code reads of `ingestion/service.py`
+and each strategy's `index()` (cograg_safe and hyperrag write to genuinely
+separate `working_dir/<strategy>/<ns>/` directories — safe to build both
+against one corpus; cograg_safe internally delegates to cograg_official's
+storage, so the two share an index, noted as a v1 inefficiency not a bug).
+
+### New pieces
+- `experiments/assignment.py` — `pick_arm` (pure hash, no DB, no RNG state —
+  trivially unit-testable), `get_or_create_assignment` (SAVEPOINT, not a bare
+  rollback, since this runs inside a caller's larger transaction before
+  session/step rows exist), `resolve_strategy_for_topic` — the single
+  integration point every call site uses; returns `None` for anything outside
+  an `active` experiment, which is what keeps every non-experiment path
+  byte-for-byte unaffected (confirmed: full suite unchanged before this
+  phase's own new tests were added).
+- `experiments/service.py` — `create_experiment` (validates arms, figures out
+  which graph strategies the corpus doesn't already have, rejects a second
+  live experiment per corpus), `maybe_activate_experiments` (flips `building`
+  → `active` once every arm is ready).
+- `ingestion/service.py::build_extra_strategy_indices` — mirrors
+  `run_ingestion`'s existing shape, re-reads the corpus's already-uploaded
+  files (no re-upload) and builds whichever extra strategies an experiment
+  needs.
+- Wiring: `sessions/service.py::start_session` and
+  `assessment/service.py::generate_personalized_test` both resolve the
+  assigned arm right after computing their default strategy, overriding BOTH
+  the caller-supplied value and the default — a student cannot opt out of
+  their assigned arm by passing a different `strategy` in the request body.
+  Chat/explain-back/plain lesson-building are deliberately NOT wired (matches
+  what was actually asked, not expanded).
+- `experiments/testing.py::build_experiment_test` — pre/post tests generated
+  ALWAYS via the neutral `vector` tier, deliberately bypassing arm resolution,
+  because measuring the SAME thing regardless of a topic's assigned arm is
+  what makes the pre/post gain comparable across arms at all.
+- `experiments/report.py::experiment_report` — every metric (n, accuracy,
+  pre/post gain, retention) joins through `experiment_assignments` on
+  `(student_id, topic_id)`; accuracy/gain average per-(student,topic) ratios
+  FIRST then across students, so one hyperactive student can't dominate an
+  arm's number (covered explicitly by
+  `test_accuracy_averages_per_topic_ratio_not_raw_totals`). A small Welch's-t
+  + normal-CDF significance helper, implemented directly (no scipy/
+  statsmodels dependency existed or was worth adding for this).
+- `api/experiments.py` — teacher: create/get/patch/report; student: pretest/
+  posttest only — `/student/sessions` and `/student/tests/generate` are
+  unchanged in shape, satisfying blinding with no new student-facing fields.
+
+### Bugs found and fixed along the way
+- **`experiments/report.py::_accuracy_by_arm`** called `_summary(v)` without
+  `mean_key="mean_accuracy"`, silently defaulting to key `"mean"` — would have
+  broken the real `/report` endpoint's documented shape (and the downstream
+  significance calc, which reads `"mean_accuracy"` explicitly). Caught by
+  `test_n_and_accuracy_arithmetic`'s hand-computed assertion, not inspection.
+- **A real, pre-existing test-isolation gap in `tests/test_llm_precheck.py`**,
+  newly exposed rather than introduced: `StrategyProvider.llm_available()`
+  short-circuits True forever once `._llm` has EVER been built (by design —
+  see core/llm.py), but `test_upload_blocked_with_clear_503_when_no_llm`'s own
+  comment already shows it was implicitly assuming a pristine, never-touched
+  real provider. Running ≥2 of this phase's tests that schedule a REAL
+  background-task strategy build before it (via `BackgroundTasks`, which
+  Starlette executes through `run_in_threadpool`'s own nested event loop)
+  reliably caused the real provider to cache a working LLM closure from
+  genuine `.env` keys, defeating the test's `monkeypatch.delenv(...)` and
+  sending that test's own upload into a REAL indexing attempt — which then
+  hit `core/llm.py`'s ~25-minute retry window instead of fast-failing with a
+  503. Fixed by resetting `provider._llm`/`._cache` explicitly at the top of
+  that one test, rather than chasing the exact threadpool/event-loop
+  interaction — a test-only change, zero production-behavior risk.
+
+### Exit evidence
+**Full suite 312 passed / 7 skipped** (up from 286 — 26 new tests: pure
+`pick_arm` randomization coverage, DB-level assignment stability/idempotency,
+a full client-level flow through real HTTP routes with `FakeProvider`/
+`FakeGroundedStrategy`, hand-seeded report arithmetic, and a migration schema
+smoke check), 30.63s, no hangs. **Run `alembic upgrade head`** (adds
+`experiments`, `experiment_assignments`, `corpus_strategy_builds` +
+`tests.experiment_id`/`phase` + `test_questions.topic_id`).
+
+## Phase K — Friends/beta test launch: feedback + impact snapshot + deploy (2026-10-26)
+
+Decided not to wait for a "real" launch to start learning from real usage —
+ship to a small WeChat-group cohort of friends now, instrument it properly,
+and use that data (plus the X3co funding conversation) to earn the time to do
+the disability/content side right rather than rushed. Explicit constraint
+carried through this phase: "move fast" applies to software/infra only — the
+pedagogy/disability side stays gated on real teacher review, unchanged here.
+
+- **`db/models.py::Feedback`** — one new table: `user_id` (FK, cascade-
+  deleted with the user), `context` (one of `FEEDBACK_CONTEXTS` — general/
+  chat/lesson/session/diagnostic/assessment/history_chat), `context_id`,
+  `page`, `rating` (1-5, nullable), `comment`, `created_at`. Deliberately NOT
+  tied to any one feature's tables — the widget is global, so the data is too.
+- **`alembic/versions/d2e5f8a3c9b1`** — additive-only, one new table, CHECK
+  constraints mirroring the context enum and rating range.
+- **`api/feedback.py`** — `POST /feedback` (any authenticated role; a bare
+  `require_role`, not `rate_limited`, since this calls no LLM and shouldn't
+  share that budget); `GET /admin/feedback` + `/admin/feedback/export`
+  (teacher/admin, institution-scoped via the existing `User.institution_id`
+  join — the same tenant boundary every other admin query already uses, nothing
+  new); `GET /admin/impact` — one call assembling student count, session
+  completion rate, per-level mastery distribution, feedback count/average
+  rating, and `core.usage.METER.snapshot()`'s running LLM cost. Every number
+  in `/admin/impact` already existed somewhere else; this just reuses the
+  existing `/admin/usage` cost-metering pattern and joins it with feedback and
+  mastery data already recorded for other reasons — nothing was tracked
+  specially just to make this endpoint possible.
+- **`frontend/templates/base.html`** — a floating 💬 widget (bottom-right,
+  gated `{% if user %}`) added once to the shared base template rather than
+  per-page, so it's live everywhere without touching individual templates.
+  Posts to `/feedback` via same-origin `fetch`, relying on the existing
+  HttpOnly cookie auth `/web` routes already use — no token handling needed
+  in the widget's own JS.
+- **Reused, not rebuilt**: the WeChat-friends cohort needs no new
+  multi-tenant code at all — create one "Beta" `Institution` via the existing
+  `/admin/bootstrap` (or its `/web/bootstrap` form), mint `AccessCode`s via
+  the existing `/admin/access-codes` (or the teacher dashboard's "Mint code"
+  button), and friends self-enroll via the existing `/auth/join` (or the
+  "Join with an access code" form that `/web/login` already shows once the
+  instance is bootstrapped).
+- **`Dockerfile`/`docker-compose.prod.yml`/`Caddyfile`/`DEPLOY.md`** —
+  production hardening for exposing this to the internet: `restart:
+  unless-stopped` on `db`/`app`, `env_file` for secrets instead of inline
+  `environment:` values, and a `caddy` service as the only internet-facing
+  container (ports 80/443), handling automatic Let's Encrypt HTTPS via one
+  `DOMAIN` env var. `db`/`app` lose their published ports in prod — only
+  reachable over the compose-internal network.
+
+### Bugs found and fixed along the way
+- **`Dockerfile` never `COPY`'d the `experiments/` package** added in Phase
+  J — would have built a prod image that crashes on startup
+  (`ModuleNotFoundError`) the moment `api/app.py` imports `api.experiments`,
+  since that module imports from `experiments.*`. Caught by actually building
+  the image, not by inspection. Fixed by adding the missing `COPY` line.
+- **`docker-compose.prod.yml`'s first draft used plain `ports: []`** to drop
+  the base file's published `db`/`app` ports in production. Confirmed via
+  `docker compose ... config` that Compose merges list fields (`ports`,
+  `volumes`, etc.) across `-f` files by **appending**, not replacing — `[]`
+  appended to a non-empty list is a no-op, so both ports stayed published.
+  Fixed with the Compose Spec's explicit `!reset []` merge tag, and
+  re-verified with `docker compose config` that only `caddy` has published
+  ports in the merged prod config.
+
+### Exit evidence
+8 new tests (`tests/test_feedback.py`: submit validation, role gating,
+institution-scoped list/export/impact, cross-institution isolation) — full
+suite **320 passed / 7 skipped**, 36.22s, no regressions. `alembic upgrade
+head` run clean against the real dev Postgres (adds `feedback`). Merged
+`docker-compose.yml` + `docker-compose.prod.yml` config verified via `docker
+compose config` to correctly drop `db`/`app`'s published ports and expose only
+`caddy`'s 80/443. A real `docker build` was kicked off to verify the missing
+`COPY experiments` fix (and surfaced it in the first place) — see the repo's
+build log/image for the current result, since a slow ML-dependency install
+can outlast a single working session.

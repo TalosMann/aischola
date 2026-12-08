@@ -136,7 +136,7 @@ migrations.
 
 ```bash
 docker compose up -d db      # must be running
-pytest -q                    # ~284 fast tests
+pytest -q                    # ~320 fast tests
 ```
 
 Live end-to-end tests that hit a real LLM are **skipped by default**; enable with
@@ -242,11 +242,17 @@ docs/adr/     architecture decision records
 
 ## Status
 
-Backend learning loop is complete and tested (284 fast tests, live E2E verified
+Backend learning loop is complete and tested (320 fast tests, live E2E verified
 with glm-4-flash): corpus → grounded chat/lessons → adaptive sessions (paced,
 personalized, evidence-logged) → diagnostic → mastery → personalized tests →
 grades → profile → adaptation. Rate limiting, upload caps, and an LLM spend
-cap are in (Phase I). Still needed before a real pilot: content-safety
-moderation on the chat surfaces, backup/restore, accessibility/FERPA-COPPA
-compliance work, and a deployment runbook. See `BUILD_NOTES.md` for the
-phase-by-phase detail and what's next.
+cap are in (Phase I). Randomized RAG-strategy learning-outcomes experiments
+(compare vector/cograg_safe/hyperrag/no_rag on identical content, measure real
+student gain — Phase J) are in. A structured feedback widget + an
+`/admin/impact` funding-pitch snapshot, plus a `DEPLOY.md` runbook for a
+VPS + Caddy (auto-HTTPS) small-cohort launch, are in (Phase K). Still needed
+before a real pilot: content-safety moderation on the chat surfaces,
+backup/restore, accessibility/PIPL compliance work (China data-residency —
+XJTLU's actual framework, not FERPA/COPPA), and IRB/ethics review before any
+randomized-experiment data feeds an institutional or published claim. See
+`BUILD_NOTES.md` for the phase-by-phase detail and what's next.

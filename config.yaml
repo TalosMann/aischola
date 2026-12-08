@@ -64,4 +64,4 @@ limits:
   llm_requests_per_window: 20  # per user, per window_seconds, on LLM-backed routes
   window_seconds: 300
   upload_max_mb: 25
-  budget_usd: 0                # e.g. 20 for a $20 cap since the last /admin/usage/reset
+  budget_usd: 15               # cap for the DTS409TC 4-arm experiment build (2026-10-30)

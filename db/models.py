@@ -32,6 +32,10 @@ TEST_ORIGINS = ("teacher", "generated")
 # (e.g. "chat") is an ALTER, not a type migration.
 EVIDENCE_SOURCES = ("session_step", "review", "diagnostic", "test_attempt",
                     "explain_back", "chat")
+# Phase J — RAG-strategy learning-outcomes experiments.
+EXPERIMENT_STATUSES = ("building", "active", "paused", "completed", "failed")
+TEST_PHASES = ("pre", "post")
+BUILD_STATUSES = ("building", "ready", "failed")
 
 
 class Base(DeclarativeBase):
@@ -287,6 +291,12 @@ class Test(Base):
     rag_strategy: Mapped[str | None] = mapped_column(String(64), nullable=True)
     difficulty: Mapped[str] = mapped_column(String(32), default="intermediate",
                                             nullable=False)
+    # Set only for an experiment pre/post test (Phase J); NULL for every other
+    # test — additive, zero behavior change for existing rows.
+    experiment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("experiments.id", ondelete="CASCADE"), nullable=True)
+    phase: Mapped[str | None] = mapped_column(
+        Enum(*TEST_PHASES, name="test_phase", native_enum=False), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
                                                  default=_utcnow, nullable=False)
 
@@ -304,6 +314,11 @@ class TestQuestion(Base):
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     answer: Mapped[str] = mapped_column(Text, nullable=False)      # expected answer
     options: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)  # mcq choices
+    # Structure-node id ("t{id}") this question targets — set only for an
+    # experiment pre/post test (Phase J), so AttemptAnswer → TestQuestion.topic_id
+    # → TestAttempt can be sliced per topic for per-arm gain. Not an FK — same
+    # pattern as ReviewItem.topic_id (outlives the topic it was asked about).
+    topic_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class TestAttempt(Base):
@@ -444,3 +459,101 @@ class LearningEvidence(Base):
     detail: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
                                                  default=_utcnow, nullable=False)
+
+
+# ─── RAG-strategy learning-outcomes experiments (Phase J) ────────────────────
+class Experiment(Base):
+    """A randomized within-subject comparison of RAG strategies on one corpus's
+    content. `arms` is immutable once created — assignments are persisted, not
+    recomputed, so editing the arm list after assignments exist would make
+    pick_arm's indexing inconsistent between old and new assignments."""
+    __tablename__ = "experiments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    corpus_id: Mapped[int] = mapped_column(
+        ForeignKey("corpuses.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    arms: Mapped[list] = mapped_column(JSONB, nullable=False)   # ordered strategy keys
+    status: Mapped[str] = mapped_column(
+        Enum(*EXPERIMENT_STATUSES, name="experiment_status", native_enum=False),
+        default="building", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+
+class ExperimentAssignment(Base):
+    """Stable, per-(student, topic) random arm assignment — created once on
+    first exposure, never changed. `topic_id` is the structure-node string
+    ("t{CorpusTopic.id}"), the same form LearningEvidence/ReviewItem already
+    use, so every outcome measure joins back to this table on
+    (student_id, topic_id) without any translation."""
+    __tablename__ = "experiment_assignments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    experiment_id: Mapped[int] = mapped_column(
+        ForeignKey("experiments.id", ondelete="CASCADE"), nullable=False)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    topic_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    arm: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("experiment_id", "student_id", "topic_id",
+                                       name="uq_experiment_assignment"),)
+
+
+class CorpusStrategyBuild(Base):
+    """Tracks EXTRA strategy indices built against a corpus for an experiment,
+    beyond the one primary build Corpus.graph_status already tracks. Corpus
+    itself is never touched by this — every non-experiment corpus/chat path is
+    unaffected."""
+    __tablename__ = "corpus_strategy_builds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    corpus_id: Mapped[int] = mapped_column(
+        ForeignKey("corpuses.id", ondelete="CASCADE"), nullable=False)
+    strategy: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum(*BUILD_STATUSES, name="corpus_strategy_build_status", native_enum=False),
+        default="building", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("corpus_id", "strategy",
+                                       name="uq_corpus_strategy_build"),)
+
+
+# ─── Feedback (Phase K — friends/beta test) ──────────────────────────────────
+FEEDBACK_CONTEXTS = ("general", "chat", "lesson", "session", "diagnostic",
+                    "assessment", "history_chat")
+
+
+class Feedback(Base):
+    """A piece of structured feedback from a beta user — always-available
+    widget, not tied to any one feature. `context`/`context_id` are a loose,
+    non-FK pointer (a topic id, session id, conversation id as a plain string)
+    so feedback outlives whatever it was about; `page` is the URL path the
+    user was on, for when context isn't explicit."""
+    __tablename__ = "feedback"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    context: Mapped[str] = mapped_column(
+        Enum(*FEEDBACK_CONTEXTS, name="feedback_context", native_enum=False),
+        default="general", nullable=False)
+    context_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    page: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    # 1-5, or NULL for a comment-only submission (no forced rating).
+    rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    comment: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 default=_utcnow, nullable=False)
+
+    __table_args__ = (CheckConstraint("rating IS NULL OR (rating BETWEEN 1 AND 5)",
+                                      name="ck_feedback_rating_range"),)

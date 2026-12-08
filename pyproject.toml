@@ -32,6 +32,12 @@ dependencies = [
     "python-docx>=1.1",
     "python-pptx>=0.6",
     "python-multipart>=0.0.9",
+    # OCR fallback for image-only PDF pages (Phase K-2) — both are pure-pip,
+    # no system binary (no tesseract/poppler), so dev/Docker parity needs no
+    # new apt-get step; easyocr also reuses the torch already pulled in by
+    # sentence-transformers rather than adding a second ML framework.
+    "pymupdf>=1.24",
+    "easyocr>=1.7",
     # Frontend (§8)
     "jinja2>=3.1",
 ]
@@ -52,4 +58,4 @@ asyncio_default_test_loop_scope = "session"
 [tool.setuptools.packages.find]
 include = ["core*", "rag*", "delivery*", "pedagogy*", "ingestion*", "db*",
            "api*", "cograg*", "hyperrag*", "lessons*", "chat*", "assessment*",
-           "sessions*"]
+           "sessions*", "experiments*"]

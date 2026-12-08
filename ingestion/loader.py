@@ -1,8 +1,9 @@
 """Corpus ingestion loader — ported from hyperscholar/ingestion.py (§4, §11).
 
 Turns files on disk into lists of Document objects ready for strategy.index().
-Supported: PDF (pdfplumber, text-layer; graceful on scans), TXT/MD, JSON, JSONL,
-or a folder of any of those. JSON objects use the same field-name fallback chain
+Supported: PDF (pdfplumber text-layer, with an OCR fallback per page for
+flattened/scanned slides — see `ingestion.ocr`), TXT/MD, JSON, JSONL, or a
+folder of any of those. JSON objects use the same field-name fallback chain
 the source uses: content → context → text → passage → abstract.
 
 Deviation from source: structlog instead of print() (§12).
@@ -24,19 +25,45 @@ SUPPORTED = {".pdf", ".txt", ".md", ".json", ".jsonl",
              ".docx", ".pptx", ".html", ".htm", ".csv"}
 
 
+# Below this many characters, a page's text-layer extraction is treated as
+# "no real text" and OCR is tried instead — not strictly zero, since a title
+# slide can have a few real words and still be mostly a flattened image.
+_OCR_FALLBACK_THRESHOLD = 20
+
+
 def _read_pdf(path: str) -> str:
-    """Extract text from a PDF via pdfplumber. Empty string if no text layer."""
+    """Extract text from a PDF via pdfplumber, one page at a time. A page
+    whose text layer is empty/near-empty (flattened slide image, common in
+    lecture decks exported from video-call recordings) falls back to OCR via
+    `ingestion.ocr` rather than silently contributing nothing."""
     try:
         import pdfplumber
         pages = []
         with pdfplumber.open(path) as pdf:
-            for page in pdf.pages:
-                text = page.extract_text()
+            for i, page in enumerate(pdf.pages):
+                text = (page.extract_text() or "").strip()
+                if len(text) < _OCR_FALLBACK_THRESHOLD:
+                    text = _ocr_fallback_page(path, i) or text
                 if text:
-                    pages.append(text.strip())
+                    pages.append(text)
         return "\n\n".join(pages)
     except Exception as e:
         log.warning("ingestion.pdf_read_failed", path=path, error=str(e))
+        return ""
+
+
+def _ocr_fallback_page(path: str, page_index: int) -> str:
+    try:
+        from ingestion.ocr import ocr_image, render_page_png
+        png = render_page_png(path, page_index)
+        text = ocr_image(png)
+        if text:
+            log.info("ingestion.pdf_ocr_fallback", path=path, page=page_index,
+                     chars=len(text))
+        return text
+    except Exception as e:
+        log.warning("ingestion.pdf_ocr_page_failed", path=path, page=page_index,
+                   error=str(e))
         return ""
 
 

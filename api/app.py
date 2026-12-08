@@ -63,6 +63,8 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from api.assessment import router as assessment_router  # noqa: E402
 from api.chat import router as chat_router  # noqa: E402
+from api.experiments import router as experiments_router  # noqa: E402
+from api.feedback import router as feedback_router  # noqa: E402
 from api.profiles import router as profiles_router  # noqa: E402
 from api.rag import router as rag_router  # noqa: E402
 from api.student import router as student_router  # noqa: E402
@@ -77,6 +79,8 @@ app.include_router(student_router)
 app.include_router(profiles_router)
 app.include_router(chat_router)
 app.include_router(assessment_router)
+app.include_router(experiments_router)
+app.include_router(feedback_router)
 app.include_router(web_router)
 
 _STATIC = Path(__file__).resolve().parent.parent / "frontend" / "static"

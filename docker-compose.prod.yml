@@ -1,0 +1,37 @@
+services:
+  db:
+    restart: unless-stopped
+    # Compose merges list fields (ports, etc.) by APPENDING across files, not
+    # replacing — plain `ports: []` here would be a no-op and leave 5433
+    # published. `!reset` is the Compose Spec's explicit "replace, don't
+    # merge" tag; confirmed via `docker compose ... config` that this (and
+    # only this) actually drops the base file's published port.
+    ports: !reset []
+
+  app:
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    # Same `!reset` reasoning as db above — only Caddy should be
+    # internet-facing; app is reached at http://app:8000 over the compose
+    # network.
+    ports: !reset []
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

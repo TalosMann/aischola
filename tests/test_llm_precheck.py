@@ -59,7 +59,18 @@ def test_upload_blocked_with_clear_503_when_no_llm(client, teacher_ctx, tmp_path
                                                   monkeypatch):
     """No fake provider here → the real StrategyProvider is active; with no keys
     its llm_available() is False, so the grounded-strategy upload is pre-checked
-    to a 503 with an actionable message (never a silent 'failed')."""
+    to a 503 with an actionable message (never a silent 'failed').
+
+    llm_available() short-circuits True once StrategyProvider._llm has EVER been
+    built (core/llm.py's cache, by design — see StrategyProvider.llm_available),
+    so this test only means what it says if that real, session-scoped provider
+    has never built one yet. Reset it explicitly rather than relying on being
+    the first test anywhere in the suite to touch it — any earlier test whose
+    real-provider-backed background task indexes successfully (real API keys
+    are present in dev .env) would otherwise poison every test after it."""
+    real_provider = client.app.state.provider
+    real_provider._llm = None
+    real_provider._cache = {}
     for k in ("DEEPSEEK_API_KEY", "SILICONFLOW_API_KEY", "ZHIPU_API_KEY"):
         monkeypatch.delenv(k, raising=False)
     tok = teacher_ctx["token"]

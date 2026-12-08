@@ -24,6 +24,7 @@ ENV/
 .env
 .env.*
 !.env.example
+!.env.prod.example
 # secret backups (the .env zip below) and any archive — keep out of the repo
 *.zip
 

@@ -28,6 +28,86 @@
   <main class="content">
     {% block content %}{% endblock %}
   </main>
+  {% if user %}
+  <div id="fb-widget">
+    <button id="fb-toggle" title="Send feedback" aria-label="Send feedback">💬</button>
+    <form id="fb-form" hidden>
+      <div class="fb-stars" role="group" aria-label="Rating">
+        <button type="button" data-v="1">★</button>
+        <button type="button" data-v="2">★</button>
+        <button type="button" data-v="3">★</button>
+        <button type="button" data-v="4">★</button>
+        <button type="button" data-v="5">★</button>
+      </div>
+      <textarea id="fb-comment" placeholder="What's working, what's not?" maxlength="4000"></textarea>
+      <div class="fb-row">
+        <button type="submit" id="fb-send">Send</button>
+        <span id="fb-status"></span>
+      </div>
+    </form>
+  </div>
+  <style>
+    #fb-widget{position:fixed;bottom:20px;right:20px;z-index:999;font-family:inherit}
+    #fb-toggle{width:48px;height:48px;border-radius:50%;border:none;background:#2563eb;
+      color:#fff;font-size:22px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+    #fb-form{position:absolute;bottom:58px;right:0;width:260px;background:#fff;
+      border:1px solid #ddd;border-radius:10px;padding:12px;box-shadow:0 4px 16px rgba(0,0,0,.2)}
+    .fb-stars{display:flex;gap:4px;margin-bottom:8px;font-size:22px}
+    .fb-stars button{border:none;background:none;cursor:pointer;color:#ccc;padding:0}
+    .fb-stars button.on{color:#f5b301}
+    #fb-comment{width:100%;min-height:60px;resize:vertical;box-sizing:border-box;
+      font:inherit;margin-bottom:8px}
+    .fb-row{display:flex;align-items:center;gap:8px}
+    #fb-send{background:#2563eb;color:#fff;border:none;border-radius:6px;
+      padding:6px 14px;cursor:pointer}
+    #fb-status{font-size:12px;color:#666}
+  </style>
+  <script>
+    (function () {
+      var toggle = document.getElementById('fb-toggle');
+      var form = document.getElementById('fb-form');
+      var stars = document.querySelectorAll('.fb-stars button');
+      var rating = null;
+      toggle.addEventListener('click', function () {
+        form.hidden = !form.hidden;
+      });
+      stars.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          rating = parseInt(btn.dataset.v, 10);
+          stars.forEach(function (b) {
+            b.classList.toggle('on', parseInt(b.dataset.v, 10) <= rating);
+          });
+        });
+      });
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var status = document.getElementById('fb-status');
+        var comment = document.getElementById('fb-comment').value;
+        status.textContent = 'Sending…';
+        fetch('/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            context: 'general',
+            page: location.pathname,
+            rating: rating,
+            comment: comment
+          })
+        }).then(function (r) { return r.json(); }).then(function (data) {
+          if (data.ok) {
+            status.textContent = 'Thanks!';
+            document.getElementById('fb-comment').value = '';
+            rating = null;
+            stars.forEach(function (b) { b.classList.remove('on'); });
+            setTimeout(function () { form.hidden = true; status.textContent = ''; }, 1200);
+          } else {
+            status.textContent = data.detail || 'Add a rating or comment.';
+          }
+        }).catch(function () { status.textContent = 'Could not send — try again.'; });
+      });
+    })();
+  </script>
+  {% endif %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

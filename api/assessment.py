@@ -40,6 +40,10 @@ class CreateTestIn(BaseModel):
 
 class GenerateIn(BaseModel):
     topic: str = Field(min_length=1)
+    # Structure-node id ("t{id}") — optional. When set and the topic belongs to
+    # an active experiment, the assigned arm overrides `strategy` server-side
+    # (Phase J); existing free-text-only requests are unaffected.
+    topic_id: str | None = None
     num_questions: int = Field(default=5, ge=1, le=20)
     strategy: str | None = None
 
@@ -129,7 +133,8 @@ async def generate_test(body: GenerateIn, request: Request,
         raise HTTPException(status_code=400, detail=f"Unknown strategy '{body.strategy}'")
     test = await generate_personalized_test(
         request.app.state, cfg, db, student=user, topic=body.topic,
-        num_questions=body.num_questions, strategy_key=body.strategy)
+        topic_id=body.topic_id, num_questions=body.num_questions,
+        strategy_key=body.strategy)
     if test is None:
         raise HTTPException(
             status_code=422,
