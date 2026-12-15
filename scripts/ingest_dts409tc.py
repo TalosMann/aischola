@@ -9,6 +9,7 @@ diluting/duplicating the topic map.
 """
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -35,9 +36,14 @@ def _auth(t):
 
 
 def main():
+    password = os.environ.get("DEV_TEACHER_PASSWORD")
+    if not password:
+        print("Set DEV_TEACHER_PASSWORD (the claude@anthropic.com dev account's "
+              "password) before running this script.")
+        sys.exit(1)
     with TestClient(app) as c:
         tok = c.post("/auth/login", json={"email": "claude@anthropic.com",
-                                          "password": "88888888"}).json()["access_token"]
+                                          "password": password}).json()["access_token"]
 
         existing = c.get("/teacher/corpuses", headers=_auth(tok)).json()
         hit = next((x for x in existing if x["name"] == CORPUS_NAME), None)
