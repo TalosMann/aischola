@@ -21,7 +21,9 @@ services:
     build: .
     restart: unless-stopped
     env_file:
-      - .env
+      # Dev-only; prod supplies its own via docker-compose.prod.yml + .env.prod.
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+psycopg://schola:schola@db:5432/schola
     ports:
