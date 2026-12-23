@@ -1,6 +1,7 @@
 services:
   db:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: schola
       POSTGRES_PASSWORD: schola
@@ -18,10 +19,15 @@ services:
 
   app:
     build: .
+    restart: unless-stopped
+    env_file:
+      - .env
     environment:
       DATABASE_URL: postgresql+psycopg://schola:schola@db:5432/schola
     ports:
       - "8000:8000"
+    volumes:
+      - ./schola_runtime:/app/schola_runtime
     depends_on:
       db:
         condition: service_healthy

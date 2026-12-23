@@ -64,4 +64,5 @@ limits:
   llm_requests_per_window: 20  # per user, per window_seconds, on LLM-backed routes
   window_seconds: 300
   upload_max_mb: 25
-  budget_usd: 15               # cap for the DTS409TC 4-arm experiment build (2026-10-30)
+  budget_usd: 60               # covers building 4 arms across every xjtlu corpus
+                               # + a week of friends' live traffic (2026-12-15)
