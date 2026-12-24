@@ -63,6 +63,6 @@ auth:
 limits:
   llm_requests_per_window: 20  # per user, per window_seconds, on LLM-backed routes
   window_seconds: 300
-  upload_max_mb: 25
+  upload_max_mb: 50  # some real OER textbooks (e.g. OpenStax Principles of Finance) run ~30MB
   budget_usd: 60               # covers building 4 arms across every xjtlu corpus
                                # + a week of friends' live traffic (2026-12-15)
